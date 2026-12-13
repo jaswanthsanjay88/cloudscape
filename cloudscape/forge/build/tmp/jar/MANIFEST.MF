@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+Specification-Title: cloudscape
+Specification-Vendor: suntzu
+Specification-Version: 1
+Implementation-Title: Cloudscape
+Implementation-Version: 1.0.0
+

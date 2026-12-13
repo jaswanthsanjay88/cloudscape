@@ -1,0 +1,26 @@
+Starting a Gradle Daemon, 2 busy and 3 stopped Daemons could not be reused, use --status for details
+
+> Configure project :
+Fabric Loom: 1.7.4
+Invalid Java installation found at 'C:\Users\jaswa\.gradle\jdks\eclipse_adoptium-21-amd64-windows.2' (Auto-provisioned by Gradle) auto-detected auto-provisioned. It will be re-checked in the next build. This might have performance impact if it keeps failing. Run the 'javaToolchains' task for more details.
+
+> Task :compileJava UP-TO-DATE
+> Task :processResources
+> Task :classes
+> Task :jar
+> Task :processIncludeJars UP-TO-DATE
+> Task :sourcesJar
+> Task :compileTestJava NO-SOURCE
+> Task :processTestResources NO-SOURCE
+> Task :testClasses UP-TO-DATE
+> Task :test NO-SOURCE
+> Task :validateAccessWidener NO-SOURCE
+> Task :check UP-TO-DATE
+> Task :remapJar
+> Task :remapSourcesJar
+> Task :assemble
+> Task :build
+
+BUILD SUCCESSFUL in 14s
+7 actionable tasks: 5 executed, 2 up-to-date
+FABRIC_EXIT=0

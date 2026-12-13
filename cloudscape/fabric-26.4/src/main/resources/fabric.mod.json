@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "cloudscape",
+  "version": "1.0.0",
+  "name": "Cloudscape",
+  "description": "Replaces the flat vanilla cloud layer with large, blocky, drifting 3D cloud formations. Day/night and storm shading included, and it steps aside automatically when OptiFine is present.",
+  "authors": ["suntzu"],
+  "contact": {},
+  "license": "MIT",
+  "icon": "assets/cloudscape/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["com.cloudscape.fabric.CloudscapeFabricClient"]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "26.4",
+    "fabric-api": "*",
+    "java": ">=25"
+  }
+}

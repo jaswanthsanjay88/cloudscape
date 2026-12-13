@@ -1,0 +1,15 @@
+{
+  "enabled": true,
+  "baseY": 144,
+  "cellSizeXZ": 4,
+  "cellSizeY": 4,
+  "layers": 38,
+  "density": 0.55,
+  "cloudDistance": 768.0,
+  "windSpeed": 3.0,
+  "alpha": 1.0,
+  "rainDarkening": 0.5,
+  "nightBrightness": 0.3,
+  "respectOptiFine": true,
+  "forceVanillaCloudsOff": true
+}

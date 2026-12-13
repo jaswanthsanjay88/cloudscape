@@ -1,0 +1,435 @@
+
+> Configure project :
+Fabric Loom: 1.19.7
+Invalid Java installation found at 'C:\Users\jaswa\.gradle\jdks\eclipse_adoptium-21-amd64-windows.2' (Auto-provisioned by Gradle) auto-detected auto-provisioned. It will be re-checked in the next build. If the configuration cache is enabled, the re-check will happen only after the cache is invalidated. This might have performance impact if it keeps failing. Run the 'javaToolchains' task for more details.
+
+> Task :compileJava
+E:\pixlsky\cloudscape\fabric-26.4\src\main\java\com\cloudscape\fabric\CloudscapeFabricClient.java:10: error: cannot find symbol
+import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
+                                                  ^
+  symbol:   class WorldRenderContext
+  location: package net.fabricmc.fabric.api.client.rendering.v1
+E:\pixlsky\cloudscape\fabric-26.4\src\main\java\com\cloudscape\fabric\CloudscapeFabricClient.java:11: error: cannot find symbol
+import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+                                                  ^
+  symbol:   class WorldRenderEvents
+  location: package net.fabricmc.fabric.api.client.rendering.v1
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:11: error: cannot find symbol
+import net.minecraft.client.renderer.FogRenderer;
+                                    ^
+  symbol:   class FogRenderer
+  location: package net.minecraft.client.renderer
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:13: error: cannot find symbol
+import net.minecraft.client.renderer.ShaderInstance;
+                                    ^
+  symbol:   class ShaderInstance
+  location: package net.minecraft.client.renderer
+E:\pixlsky\cloudscape\fabric-26.4\src\main\java\com\cloudscape\fabric\CloudscapeFabricClient.java:33: error: cannot find symbol
+    private static void render(WorldRenderContext ctx) {
+                               ^
+  symbol:   class WorldRenderContext
+  location: class CloudscapeFabricClient
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:8: error: cannot find symbol
+import com.mojang.blaze3d.vertex.Tesselator;
+                                ^
+  symbol:   class Tesselator
+  location: package com.mojang.blaze3d.vertex
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:9: error: cannot find symbol
+import com.mojang.blaze3d.vertex.VertexBuffer;
+                                ^
+  symbol:   class VertexBuffer
+  location: package com.mojang.blaze3d.vertex
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:11: error: cannot find symbol
+import net.minecraft.client.renderer.ShaderInstance;
+                                    ^
+  symbol:   class ShaderInstance
+  location: package net.minecraft.client.renderer
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:20: error: cannot find symbol
+    private final VertexBuffer buffer;
+                  ^
+  symbol:   class VertexBuffer
+  location: class BufferMesh
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:55: error: cannot find symbol
+    public void draw(PoseStack.Pose pose, Matrix4f projection, ShaderInstance shader) {
+                                                               ^
+  symbol:   class ShaderInstance
+  location: class BufferMesh
+E:\pixlsky\cloudscape\fabric-26.4\src\main\java\com\cloudscape\fabric\CloudscapeFabricClient.java:30: error: package WorldRenderEvents does not exist
+        WorldRenderEvents.AFTER_TRANSLUCENT.register(CloudscapeFabricClient::render);
+                         ^
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:92: error: cannot find symbol
+        float camXf = (float) camera.getPosition().x;
+                                    ^
+  symbol:   method getPosition()
+  location: variable camera of type Camera
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:93: error: cannot find symbol
+        float camZf = (float) camera.getPosition().z;
+                                    ^
+  symbol:   method getPosition()
+  location: variable camera of type Camera
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:120: error: cannot find symbol
+        RenderSystem.enableBlend();
+                    ^
+  symbol:   method enableBlend()
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:121: error: cannot find symbol
+        RenderSystem.defaultBlendFunc();
+                    ^
+  symbol:   method defaultBlendFunc()
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:122: error: cannot find symbol
+        RenderSystem.enableDepthTest();
+                    ^
+  symbol:   method enableDepthTest()
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:123: error: cannot find symbol
+        RenderSystem.depthMask(false);
+                    ^
+  symbol:   method depthMask(boolean)
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:124: error: cannot find symbol
+        RenderSystem.disableCull(); // formations are walk-through: show interiors
+                    ^
+  symbol:   method disableCull()
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:125: error: invalid method reference
+        RenderSystem.setShader(GameRenderer::getPositionColorShader);
+                               ^
+  cannot find symbol
+    symbol:   method getPositionColorShader()
+    location: class GameRenderer
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:126: error: cannot find symbol
+        RenderSystem.setShaderColor(tint[0], tint[1], tint[2], s.alpha);
+                    ^
+  symbol:   method setShaderColor(float,float,float,float)
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:127: error: cannot find symbol
+        RenderSystem.setShaderFogStart(fogStart);
+                    ^
+  symbol:   method setShaderFogStart(float)
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:128: error: cannot find symbol
+        RenderSystem.setShaderFogEnd(fogEnd);
+                    ^
+  symbol:   method setShaderFogEnd(float)
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:129: error: cannot find symbol
+        ShaderInstance shader = GameRenderer.getPositionColorShader();
+        ^
+  symbol:   class ShaderInstance
+  location: class CloudRenderer
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:129: error: cannot find symbol
+        ShaderInstance shader = GameRenderer.getPositionColorShader();
+                                            ^
+  symbol:   method getPositionColorShader()
+  location: class GameRenderer
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:143: error: cannot find symbol
+        RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+                    ^
+  symbol:   method setShaderColor(float,float,float,float)
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:144: error: cannot find symbol
+        RenderSystem.enableCull();
+                    ^
+  symbol:   method enableCull()
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:145: error: cannot find symbol
+        RenderSystem.depthMask(true);
+                    ^
+  symbol:   method depthMask(boolean)
+  location: class RenderSystem
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:157: error: cannot find symbol
+        return level.dimension().location().toString().hashCode();
+                                ^
+  symbol:   method location()
+  location: class ResourceKey<Level>
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:162: error: package FogRenderer does not exist
+        FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_TERRAIN,
+                                                ^
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:162: error: cannot find symbol
+        FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_TERRAIN,
+        ^
+  symbol:   variable FogRenderer
+  location: class CloudRenderer
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:164: error: cannot find symbol
+                level.effects().isFoggyAt(Mth.floor(camera.getPosition().x),
+                     ^
+  symbol:   method effects()
+  location: variable level of type ClientLevel
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:164: error: cannot find symbol
+                level.effects().isFoggyAt(Mth.floor(camera.getPosition().x),
+                                                          ^
+  symbol:   method getPosition()
+  location: variable camera of type Camera
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:165: error: cannot find symbol
+                        Mth.floor(camera.getPosition().z)),
+                                        ^
+  symbol:   method getPosition()
+  location: variable camera of type Camera
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:175: error: cannot find symbol
+        long dayTime = Math.floorMod(level.getDayTime(), 24000L);
+                                          ^
+  symbol:   method getDayTime()
+  location: variable level of type ClientLevel
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:179: error: cannot find symbol
+            dayness = Mth.clamp(Mth.sin((float) Math.PI * t), 0f, 1f);
+                         ^
+  symbol:   method clamp(float,float,float)
+  location: class Mth
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:182: error: cannot find symbol
+        float storm = Mth.clamp(level.getRainLevel(1.0f) + level.getThunderLevel(1.0f) * 0.5f, 0f, 1f);
+                         ^
+  symbol:   method clamp(float,float,float)
+  location: class Mth
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:24: error: cannot find symbol
+        this.buffer = new VertexBuffer(VertexBuffer.Usage.STATIC);
+                          ^
+  symbol:   class VertexBuffer
+  location: class BufferMesh
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:24: error: package VertexBuffer does not exist
+        this.buffer = new VertexBuffer(VertexBuffer.Usage.STATIC);
+                                                   ^
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:30: error: cannot find symbol
+        Tesselator tesselator = Tesselator.getInstance();
+        ^
+  symbol:   class Tesselator
+  location: class BufferMesh
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:30: error: cannot find symbol
+        Tesselator tesselator = Tesselator.getInstance();
+                                ^
+  symbol:   variable Tesselator
+  location: class BufferMesh
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:31: error: cannot find symbol
+        BufferBuilder bb = tesselator.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+                                                        ^
+  symbol:   variable Mode
+  location: class VertexFormat
+E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:43: error: cannot find symbol
+        VertexBuffer.unbind();
+        ^
+  symbol:   variable VertexBuffer
+  location: class BufferMesh
+42 errors
+
+> Task :compileJava FAILED
+
+[Incubating] Problems report is available at: file:///E:/pixlsky/cloudscape/fabric-26.4/build/reports/problems/problems-report.html
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':compileJava' (registered by plugin class 'org.gradle.api.plugins.JavaBasePlugin').
+> Compilation failed; see the compiler output below.
+  E:\pixlsky\cloudscape\fabric-26.4\src\main\java\com\cloudscape\fabric\CloudscapeFabricClient.java:10: error: cannot find symbol
+  import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderContext;
+                                                    ^
+    symbol:   class WorldRenderContext
+    location: package net.fabricmc.fabric.api.client.rendering.v1
+  E:\pixlsky\cloudscape\fabric-26.4\src\main\java\com\cloudscape\fabric\CloudscapeFabricClient.java:11: error: cannot find symbol
+  import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
+                                                    ^
+    symbol:   class WorldRenderEvents
+    location: package net.fabricmc.fabric.api.client.rendering.v1
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:11: error: cannot find symbol
+  import net.minecraft.client.renderer.FogRenderer;
+                                      ^
+    symbol:   class FogRenderer
+    location: package net.minecraft.client.renderer
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:13: error: cannot find symbol
+  import net.minecraft.client.renderer.ShaderInstance;
+                                      ^
+    symbol:   class ShaderInstance
+    location: package net.minecraft.client.renderer
+  E:\pixlsky\cloudscape\fabric-26.4\src\main\java\com\cloudscape\fabric\CloudscapeFabricClient.java:33: error: cannot find symbol
+      private static void render(WorldRenderContext ctx) {
+                                 ^
+    symbol:   class WorldRenderContext
+    location: class CloudscapeFabricClient
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:8: error: cannot find symbol
+  import com.mojang.blaze3d.vertex.Tesselator;
+                                  ^
+    symbol:   class Tesselator
+    location: package com.mojang.blaze3d.vertex
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:9: error: cannot find symbol
+  import com.mojang.blaze3d.vertex.VertexBuffer;
+                                  ^
+    symbol:   class VertexBuffer
+    location: package com.mojang.blaze3d.vertex
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:11: error: cannot find symbol
+  import net.minecraft.client.renderer.ShaderInstance;
+                                      ^
+    symbol:   class ShaderInstance
+    location: package net.minecraft.client.renderer
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:20: error: cannot find symbol
+      private final VertexBuffer buffer;
+                    ^
+    symbol:   class VertexBuffer
+    location: class BufferMesh
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:55: error: cannot find symbol
+      public void draw(PoseStack.Pose pose, Matrix4f projection, ShaderInstance shader) {
+                                                                 ^
+    symbol:   class ShaderInstance
+    location: class BufferMesh
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:129: error: cannot find symbol
+          ShaderInstance shader = GameRenderer.getPositionColorShader();
+          ^
+    symbol:   class ShaderInstance
+    location: class CloudRenderer
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:162: error: cannot find symbol
+          FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_TERRAIN,
+          ^
+    symbol:   variable FogRenderer
+    location: class CloudRenderer
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:24: error: cannot find symbol
+          this.buffer = new VertexBuffer(VertexBuffer.Usage.STATIC);
+                            ^
+    symbol:   class VertexBuffer
+    location: class BufferMesh
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:30: error: cannot find symbol
+          Tesselator tesselator = Tesselator.getInstance();
+          ^
+    symbol:   class Tesselator
+    location: class BufferMesh
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:30: error: cannot find symbol
+          Tesselator tesselator = Tesselator.getInstance();
+                                  ^
+    symbol:   variable Tesselator
+    location: class BufferMesh
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:31: error: cannot find symbol
+          BufferBuilder bb = tesselator.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+                                                          ^
+    symbol:   variable Mode
+    location: class VertexFormat
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:43: error: cannot find symbol
+          VertexBuffer.unbind();
+          ^
+    symbol:   variable VertexBuffer
+    location: class BufferMesh
+  E:\pixlsky\cloudscape\fabric-26.4\src\main\java\com\cloudscape\fabric\CloudscapeFabricClient.java:30: error: package WorldRenderEvents does not exist
+          WorldRenderEvents.AFTER_TRANSLUCENT.register(CloudscapeFabricClient::render);
+                           ^
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:162: error: package FogRenderer does not exist
+          FogRenderer.setupFog(camera, FogRenderer.FogMode.FOG_TERRAIN,
+                                                  ^
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\BufferMesh.java:24: error: package VertexBuffer does not exist
+          this.buffer = new VertexBuffer(VertexBuffer.Usage.STATIC);
+                                                     ^
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:92: error: cannot find symbol
+          float camXf = (float) camera.getPosition().x;
+                                      ^
+    symbol:   method getPosition()
+    location: variable camera of type Camera
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:93: error: cannot find symbol
+          float camZf = (float) camera.getPosition().z;
+                                      ^
+    symbol:   method getPosition()
+    location: variable camera of type Camera
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:120: error: cannot find symbol
+          RenderSystem.enableBlend();
+                      ^
+    symbol:   method enableBlend()
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:121: error: cannot find symbol
+          RenderSystem.defaultBlendFunc();
+                      ^
+    symbol:   method defaultBlendFunc()
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:122: error: cannot find symbol
+          RenderSystem.enableDepthTest();
+                      ^
+    symbol:   method enableDepthTest()
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:123: error: cannot find symbol
+          RenderSystem.depthMask(false);
+                      ^
+    symbol:   method depthMask(boolean)
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:124: error: cannot find symbol
+          RenderSystem.disableCull(); // formations are walk-through: show interiors
+                      ^
+    symbol:   method disableCull()
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:126: error: cannot find symbol
+          RenderSystem.setShaderColor(tint[0], tint[1], tint[2], s.alpha);
+                      ^
+    symbol:   method setShaderColor(float,float,float,float)
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:127: error: cannot find symbol
+          RenderSystem.setShaderFogStart(fogStart);
+                      ^
+    symbol:   method setShaderFogStart(float)
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:128: error: cannot find symbol
+          RenderSystem.setShaderFogEnd(fogEnd);
+                      ^
+    symbol:   method setShaderFogEnd(float)
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:129: error: cannot find symbol
+          ShaderInstance shader = GameRenderer.getPositionColorShader();
+                                              ^
+    symbol:   method getPositionColorShader()
+    location: class GameRenderer
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:143: error: cannot find symbol
+          RenderSystem.setShaderColor(1f, 1f, 1f, 1f);
+                      ^
+    symbol:   method setShaderColor(float,float,float,float)
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:144: error: cannot find symbol
+          RenderSystem.enableCull();
+                      ^
+    symbol:   method enableCull()
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:145: error: cannot find symbol
+          RenderSystem.depthMask(true);
+                      ^
+    symbol:   method depthMask(boolean)
+    location: class RenderSystem
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:157: error: cannot find symbol
+          return level.dimension().location().toString().hashCode();
+                                  ^
+    symbol:   method location()
+    location: class ResourceKey<Level>
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:164: error: cannot find symbol
+                  level.effects().isFoggyAt(Mth.floor(camera.getPosition().x),
+                       ^
+    symbol:   method effects()
+    location: variable level of type ClientLevel
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:164: error: cannot find symbol
+                  level.effects().isFoggyAt(Mth.floor(camera.getPosition().x),
+                                                            ^
+    symbol:   method getPosition()
+    location: variable camera of type Camera
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:165: error: cannot find symbol
+                          Mth.floor(camera.getPosition().z)),
+                                          ^
+    symbol:   method getPosition()
+    location: variable camera of type Camera
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:175: error: cannot find symbol
+          long dayTime = Math.floorMod(level.getDayTime(), 24000L);
+                                            ^
+    symbol:   method getDayTime()
+    location: variable level of type ClientLevel
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:179: error: cannot find symbol
+              dayness = Mth.clamp(Mth.sin((float) Math.PI * t), 0f, 1f);
+                           ^
+    symbol:   method clamp(float,float,float)
+    location: class Mth
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:182: error: cannot find symbol
+          float storm = Mth.clamp(level.getRainLevel(1.0f) + level.getThunderLevel(1.0f) * 0.5f, 0f, 1f);
+                           ^
+    symbol:   method clamp(float,float,float)
+    location: class Mth
+  E:\pixlsky\cloudscape\mc-shared-26\com\cloudscape\render\CloudRenderer.java:125: error: invalid method reference
+          RenderSystem.setShader(GameRenderer::getPositionColorShader);
+                                 ^
+    cannot find symbol
+      symbol:   method getPositionColorShader()
+      location: class GameRenderer
+  42 errors
+
+* Try:
+> Check your code and dependencies to fix the compilation error(s)
+> Run with --scan to get full insights from a Build Scan (powered by Develocity).
+
+BUILD FAILED in 2m 11s
+1 actionable task: 1 executed
