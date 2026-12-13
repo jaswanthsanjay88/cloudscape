@@ -19,6 +19,7 @@ public final class FabricConfig {
     public static CloudSettings load() {
         Path file = FabricLoader.getInstance().getConfigDir().resolve("cloudscape.json");
         CloudSettings settings = new CloudSettings();
+        settings.baseY = 192;
         settings.cellSizeXZ = 4;
         settings.cellSizeY = 4;
         settings.layers = 38;

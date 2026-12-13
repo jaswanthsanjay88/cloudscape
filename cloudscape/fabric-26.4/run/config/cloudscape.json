@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "baseY": 144,
+  "baseY": 192,
   "cellSizeXZ": 4,
   "cellSizeY": 4,
   "layers": 38,

@@ -7,7 +7,7 @@ package com.cloudscape.common;
 public class CloudSettings {
     public boolean enabled = true;
     /** World height of the bottom cloud layer. */
-    public int baseY = 144;
+    public int baseY = 192;
     /** Horizontal size of one cloud voxel, in blocks. */
     public int cellSizeXZ = 16;
     /** Vertical size of one cloud voxel, in blocks. */

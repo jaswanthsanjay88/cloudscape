@@ -21,7 +21,7 @@ public final class ForgeConfig {
         ForgeConfigSpec.Builder b = new ForgeConfigSpec.Builder();
         b.comment("Big blocky 3D clouds.").push("clouds");
         ENABLED = b.comment("Master switch for the 3D clouds.").define("enabled", true);
-        BASE_Y = b.comment("World height of the bottom cloud layer.").defineInRange("baseHeight", 144, 32, 384);
+        BASE_Y = b.comment("World height of the bottom cloud layer.").defineInRange("baseHeight", 192, 32, 384);
         CELL_XZ = b.comment("Horizontal size of one cloud block, in blocks.").defineInRange("cellSizeXZ", 16, 4, 64);
         CELL_Y = b.comment("Vertical size of one cloud block, in blocks.").defineInRange("cellSizeY", 8, 2, 32);
         LAYERS = b.comment("Maximum height of a cloud stack, in cloud blocks.").defineInRange("layers", 5, 1, 12);
