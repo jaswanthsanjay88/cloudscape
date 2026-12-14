@@ -35,8 +35,6 @@ public class CloudscapeFabricClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         CloudOpaquePipeline.get();
-        LOGGER.info("Cloud density cross-section before rendering:\n{}",
-                new CloudMesher().debugCrossSection(SETTINGS));
         if (OptiFineCompat.detected() && SETTINGS.respectOptiFine) {
             LOGGER.info("[Cloudscape] OptiFine detected - standing aside so its own custom clouds render. Set respectOptiFine=false in config/cloudscape.json to override.");
         }
