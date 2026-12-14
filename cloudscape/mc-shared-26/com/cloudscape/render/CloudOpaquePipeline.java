@@ -56,8 +56,7 @@ public final class CloudOpaquePipeline {
                         .withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
                         .withVertexBinding(0, DefaultVertexFormat.POSITION_COLOR)
                         .withPrimitiveTopology(PrimitiveTopology.QUADS)
-                        .withColorTargetState(new ColorTargetState(
-                                Optional.empty(), ColorTargetState.DEFAULT.format(), 0))
+                        .withColorTargetState(ColorTargetState.DEFAULT)
                         .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
                         .withCull(false)
                         .build());
