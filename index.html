@@ -1,0 +1,305 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Cloudscape — Volumetric Cloud Preview</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #6c9cf0;
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+    }
+    canvas { display: block; width: 100%; height: 100%; }
+    .controls {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      display: flex;
+      gap: 8px;
+      background: rgba(15, 23, 42, 0.55);
+      backdrop-filter: blur(8px);
+      padding: 6px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.16);
+    }
+    button {
+      border: 0;
+      padding: 7px 12px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #f8fbff;
+      background: rgba(255, 255, 255, 0.1);
+      cursor: pointer;
+    }
+    button.active {
+      background: #f8fbff;
+      color: #0f172a;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div class="controls">
+    <button id="btn-ground" class="active">Ground</button>
+    <button id="btn-side">Side</button>
+    <button id="btn-above">Above</button>
+  </div>
+  <script>
+    const SEED = 0x5CA1E5n;
+    const BASE_Y = 192;
+    const MAX_H = 150;
+    const GRID = 148;
+    const REACH = 145;
+    const MAX_R_SQ = 1.32 * 1.32;
+    const MIN_R_SQ = 0.50;
+
+    function imul64(a, b) { return BigInt.asUintN(64, a * b); }
+    function random3(x, y, z) {
+      let h = BigInt.asUintN(64, SEED ^ imul64(BigInt(x), 0x9E3779B97F4A7C15n)
+        ^ imul64(BigInt(y), 0xC2B2AE3D27D4EB4Fn)
+        ^ imul64(BigInt(z), 0x165667B19E3779F9n));
+      h ^= h >> 33n; h = imul64(h, 0xFF51AFD7ED558CCDn);
+      h ^= h >> 33n; h = imul64(h, 0xC4CEB9FE1A85EC53n);
+      h ^= h >> 33n;
+      return Number((h >> 40n) & 0xFFFFFFn) / (1 << 24);
+    }
+    const fade = t => t * t * t * (t * (t * 6 - 15) + 10);
+    const lerp = (a, b, t) => a + (b - a) * t;
+    function valueNoise3(x, y, z) {
+      const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z);
+      const fx = fade(x - x0), fy = fade(y - y0), fz = fade(z - z0);
+      const a = lerp(lerp(random3(x0, y0, z0), random3(x0 + 1, y0, z0), fx),
+                     lerp(random3(x0, y0 + 1, z0), random3(x0 + 1, y0 + 1, z0), fx), fy);
+      const b = lerp(lerp(random3(x0, y0, z0 + 1), random3(x0 + 1, y0, z0 + 1), fx),
+                     lerp(random3(x0, y0 + 1, z0 + 1), random3(x0 + 1, y0 + 1, z0 + 1), fx), fy);
+      return lerp(a, b, fz);
+    }
+    function radiusScale3D(wx, wy, wz) {
+      const n1 = valueNoise3(wx / 26, wy / 22, wz / 26);
+      const n2 = valueNoise3(wx / 12 + 17.3, wy / 11 - 9.1, wz / 12 + 23.7);
+      return 1 + 0.27 * ((n1 * 0.65 + n2 * 0.35 - 0.5) * 2);
+    }
+
+    function gather(minX, maxX, minZ, maxZ) {
+      const gx0 = Math.floor((minX - REACH) / GRID);
+      const gx1 = Math.floor((maxX + REACH) / GRID);
+      const gz0 = Math.floor((minZ - REACH) / GRID);
+      const gz1 = Math.floor((maxZ + REACH) / GRID);
+      const out = [];
+      for (let gz = gz0; gz <= gz1; gz++) {
+        for (let gx = gx0; gx <= gx1; gx++) {
+          let seq = 1;
+          const rng = () => random3(gx, seq++, gz);
+          if (rng() < 0.28) continue;
+          const cx = (gx + 0.15 + 0.70 * rng()) * GRID;
+          const cz = (gz + 0.15 + 0.70 * rng()) * GRID;
+          if (cx + REACH < minX || cx - REACH > maxX || cz + REACH < minZ || cz - REACH > maxZ) continue;
+          const isTower = rng() > 0.36;
+          const sXZ = isTower ? lerp(0.92, 1.20, rng()) : lerp(0.66, 0.94, rng());
+          const sY  = isTower ? lerp(0.95, 1.30, rng()) : lerp(0.55, 0.84, rng());
+          const bC = isTower ? 4 + Math.floor(rng() * 3) : 3 + Math.floor(rng() * 3);
+          const mC = isTower ? 5 + Math.floor(rng() * 4) : 3 + Math.floor(rng() * 3);
+          const tC = isTower ? 4 + Math.floor(rng() * 3) : 2 + Math.floor(rng() * 3);
+          const add = (ex, ey, ez, rx, ry, rz) => {
+            const top = BASE_Y + MAX_H - 4;
+            if (ey + ry * 1.32 > top) ey = Math.max(BASE_Y + 8, top - ry * 1.32);
+            out.push({ ex, ey, ez, rx, ry, rz, irx: 1 / rx, iry: 1 / ry, irz: 1 / rz });
+          };
+          for (let i = 0; i < bC; i++) {
+            const a = (i / bC) * Math.PI * 2 + (rng() - 0.5) * 0.85;
+            const d = (i === 0 ? rng() * 12 : lerp(18, 42, rng())) * sXZ;
+            add(cx + Math.cos(a) * d, BASE_Y + lerp(2, 12, rng()), cz + Math.sin(a) * d,
+              lerp(26, 38, rng()) * sXZ, lerp(18, 28, rng()) * sY, lerp(26, 38, rng()) * sXZ);
+          }
+          for (let i = 0; i < mC; i++) {
+            const a = (i / mC) * Math.PI * 2 + (rng() - 0.5);
+            const d = lerp(10, 40, rng()) * sXZ;
+            add(cx + Math.cos(a) * d, BASE_Y + lerp(20, 52, rng()) * sY, cz + Math.sin(a) * d,
+              lerp(18, 30, rng()) * sXZ, lerp(18, 28, rng()) * sY, lerp(18, 30, rng()) * sXZ);
+          }
+          const turC = isTower ? 2 + Math.floor(rng() * 2) : 1 + Math.floor(rng() * 2);
+          const tur = [];
+          for (let t = 0; t < turC; t++) {
+            const a = (t / turC) * Math.PI * 2 + rng() * 1.4;
+            const d = (t === 0 ? rng() * 14 : lerp(18, 34, rng())) * sXZ;
+            tur.push({ x: cx + Math.cos(a) * d, z: cz + Math.sin(a) * d, b: t === 0 ? 1 : lerp(0.65, 0.90, rng()) });
+          }
+          const tiers = Math.max(1, Math.ceil(tC / turC));
+          for (let i = 0; i < tC; i++) {
+            const tr = tur[i % turC], tier = Math.floor(i / turC) / tiers;
+            const a = rng() * Math.PI * 2, d = lerp(0, 14 * (1 - 0.35 * tier), rng()) * sXZ;
+            add(tr.x + Math.cos(a) * d, BASE_Y + lerp(44, 94, tier * 0.65 + rng() * 0.35) * sY * tr.b, tr.z + Math.sin(a) * d,
+              lerp(12, 22, rng()) * sXZ * (1 - 0.22 * tier), lerp(12, 22, rng()) * sY * (1 - 0.15 * tier), lerp(12, 22, rng()) * sXZ * (1 - 0.22 * tier));
+          }
+          const pC = 2 + Math.floor(rng() * 3);
+          for (let i = 0; i < pC; i++) {
+            const a = rng() * Math.PI * 2, hi = i === 0 && rng() > 0.45;
+            const d = (hi ? lerp(28, 52, rng()) : lerp(54, 84, rng())) * sXZ;
+            add(cx + Math.cos(a) * d, BASE_Y + (hi ? lerp(55, 95, rng()) : lerp(6, 36, rng())) * sY, cz + Math.sin(a) * d,
+              lerp(6, 12, rng()), lerp(6, 11, rng()), lerp(6, 12, rng()));
+          }
+        }
+      }
+      return out;
+    }
+
+    function isFilled(wx, wy, wz, ells) {
+      if (wy < BASE_Y) return false;
+      let ev = false, rSq = 1;
+      for (let i = 0; i < ells.length; i++) {
+        const e = ells[i];
+        const dx = (wx - e.ex) * e.irx, dy = (wy - e.ey) * e.iry, dz = (wz - e.ez) * e.irz;
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > MAX_R_SQ) continue;
+        if (d2 < MIN_R_SQ) return true;
+        if (!ev) { const rs = radiusScale3D(wx, wy, wz); rSq = rs * rs; ev = true; }
+        if (d2 <= rSq) return true;
+      }
+      return false;
+    }
+
+    // Build centered voxel volume (512x150x512 at 8-block preview voxels)
+    const STEP = 8;
+    const NX = 64, NY = 19, NZ = 64;
+    const HALF = (NX * STEP) / 2;
+    const ells = gather(-HALF, HALF, -HALF, HALF);
+    const occ = new Uint8Array(NX * NY * NZ);
+    const idx = (x, y, z) => (y * NZ + z) * NX + x;
+    for (let z = 0; z < NZ; z++) {
+      const wz = -HALF + (z + 0.5) * STEP;
+      for (let x = 0; x < NX; x++) {
+        const wx = -HALF + (x + 0.5) * STEP;
+        for (let y = 0; y < NY; y++) {
+          const wy = BASE_Y + (y + 0.5) * STEP;
+          if (isFilled(wx, wy, wz, ells)) occ[idx(x, y, z)] = 1;
+        }
+      }
+    }
+
+    const PAL = {
+      top: [248, 251, 255],
+      sun: [228, 240, 255],
+      shade: [197, 219, 248],
+      bot: [175, 200, 238],
+    };
+
+    const canvas = document.getElementById("view");
+    const ctx = canvas.getContext("2d");
+    let mode = "ground";
+
+    function setMode(next) {
+      mode = next;
+      document.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+      document.getElementById("btn-" + next).classList.add("active");
+      draw();
+    }
+    document.getElementById("btn-ground").onclick = () => setMode("ground");
+    document.getElementById("btn-side").onclick = () => setMode("side");
+    document.getElementById("btn-above").onclick = () => setMode("above");
+
+    function draw() {
+      const w = canvas.width = window.innerWidth * devicePixelRatio;
+      const h = canvas.height = window.innerHeight * devicePixelRatio;
+      const grad = ctx.createLinearGradient(0, 0, 0, h);
+      if (mode === "above") {
+        grad.addColorStop(0, "#4b7be0");
+        grad.addColorStop(1, "#9cc2fb");
+      } else {
+        grad.addColorStop(0, "#6396f2");
+        grad.addColorStop(1, "#bcd7ff");
+      }
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+
+      const cam = mode === "ground"
+        ? { x: 0, y: 80, z: -260, pitch: -0.22, yaw: 0.35 }
+        : mode === "side"
+        ? { x: -290, y: 245, z: -260, pitch: 0.02, yaw: 0.72 }
+        : { x: 0, y: 520, z: -220, pitch: 0.78, yaw: 0.35 };
+
+      const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+      const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+      const fov = Math.min(w, h) * 0.92;
+
+      const quads = [];
+      const isOcc = (x, y, z) => x >= 0 && x < NX && y >= 0 && y < NY && z >= 0 && z < NZ && occ[idx(x, y, z)] === 1;
+      const project = (vx, vy, vz) => {
+        const dx = vx - cam.x, dy = vy - cam.y, dz = vz - cam.z;
+        const rx = dx * cy - dz * sy;
+        const rz1 = dx * sy + dz * cy;
+        const ry = dy * cp - rz1 * sp;
+        const rz = dy * sp + rz1 * cp;
+        if (rz < 8) return null;
+        return [w * 0.5 + (rx / rz) * fov, h * 0.5 - (ry / rz) * fov, rz];
+      };
+      const pushFace = (pts, col, occCheck) => {
+        const p = pts.map(pt => project(pt[0], pt[1], pt[2]));
+        if (p.some(v => !v)) return;
+        const depth = (p[0][2] + p[1][2] + p[2][2] + p[3][2]) * 0.25;
+        const k = occCheck ? 0.93 : 1.0;
+        quads.push({
+          depth,
+          p,
+          color: `rgb(${Math.round(col[0] * k)},${Math.round(col[1] * k)},${Math.round(col[2] * k)})`
+        });
+      };
+
+      for (let y = 0; y < NY; y++) {
+        const y0 = BASE_Y + y * STEP, y1 = y0 + STEP;
+        for (let z = 0; z < NZ; z++) {
+          const z0 = -HALF + z * STEP, z1 = z0 + STEP;
+          for (let x = 0; x < NX; x++) {
+            if (!occ[idx(x, y, z)]) continue;
+            const x0 = -HALF + x * STEP, x1 = x0 + STEP;
+            if (!isOcc(x, y + 1, z) && cam.y > y1) {
+              const ao = isOcc(x - 1, y + 1, z) || isOcc(x + 1, y + 1, z) || isOcc(x, y + 1, z - 1) || isOcc(x, y + 1, z + 1);
+              pushFace([[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], PAL.top, ao);
+            }
+            if (!isOcc(x, y - 1, z) && cam.y < y0) {
+              const ao = isOcc(x - 1, y - 1, z) || isOcc(x + 1, y - 1, z) || isOcc(x, y - 1, z - 1) || isOcc(x, y - 1, z + 1);
+              pushFace([[x0, y0, z0], [x0, y0, z1], [x1, y0, z1], [x1, y0, z0]], PAL.bot, ao);
+            }
+            if (!isOcc(x + 1, y, z) && cam.x > x1) {
+              const ao = isOcc(x + 1, y, z - 1) || isOcc(x + 1, y, z + 1) || isOcc(x + 1, y - 1, z) || isOcc(x + 1, y + 1, z);
+              pushFace([[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], PAL.sun, ao);
+            }
+            if (!isOcc(x - 1, y, z) && cam.x < x0) {
+              const ao = isOcc(x - 1, y, z - 1) || isOcc(x - 1, y, z + 1) || isOcc(x - 1, y - 1, z) || isOcc(x - 1, y + 1, z);
+              pushFace([[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]], PAL.shade, ao);
+            }
+            if (!isOcc(x, y, z + 1) && cam.z > z1) {
+              const ao = isOcc(x - 1, y, z + 1) || isOcc(x + 1, y, z + 1) || isOcc(x, y - 1, z + 1) || isOcc(x, y + 1, z + 1);
+              pushFace([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], PAL.sun, ao);
+            }
+            if (!isOcc(x, y, z - 1) && cam.z < z0) {
+              const ao = isOcc(x - 1, y, z - 1) || isOcc(x + 1, y, z - 1) || isOcc(x, y - 1, z - 1) || isOcc(x, y + 1, z - 1);
+              pushFace([[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]], PAL.shade, ao);
+            }
+          }
+        }
+      }
+
+      quads.sort((a, b) => b.depth - a.depth);
+      for (let i = 0; i < quads.length; i++) {
+        const q = quads[i].p;
+        ctx.fillStyle = quads[i].color;
+        ctx.beginPath();
+        ctx.moveTo(q[0][0], q[0][1]);
+        ctx.lineTo(q[1][0], q[1][1]);
+        ctx.lineTo(q[2][0], q[2][1]);
+        ctx.lineTo(q[3][0], q[3][1]);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
+    window.addEventListener("resize", draw);
+    draw();
+  </script>
+</body>
+</html>

@@ -31,9 +31,11 @@ import java.util.List;
  * Loader-neutral solid opaque render loop for MC 26.x (renderpearl draw path).
  * <p>
  * Frustum-culls cloud tiles, sorts visible tiles near-to-far for Early-Z,
- * shades each face direction (top 1.0, +/-X 0.85, +/-Z 0.75, bottom 0.65)
- * tinted by sun colour and sky ambient, fades distant vertices smoothly into
- * the live horizon fog/sky colour, and batches into a reusable staging buffer.
+ * shades faces with a soft luminous sky palette (noon: top #F8FBFF, sunlit side
+ * #E4F0FF, shaded side #C5DBF8, bottom #AFC8EE) plus subtle neighbour-count
+ * crevice ambient occlusion and rain-only darkening, fades distant vertices
+ * smoothly into the live horizon fog/sky colour, and batches into a reusable
+ * direct staging buffer.
  */
 public final class CloudRenderer {
 
@@ -47,11 +49,23 @@ public final class CloudRenderer {
     private static final boolean LITTLE_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
     /** Face direction indices: 0=+Y, 1=-Y, 2=+X, 3=-X, 4=+Z, 5=-Z. */
-    private static final int FACE_COUNT = 6;
+    private static final int FACE_COUNT = CloudMesher.FACE_COUNT;
+    private static final int AO_LEVELS = CloudMesher.AO_LEVELS;
+    private static final int LUT_SIZE = CloudMesher.SHADE_LUT_SIZE;
     private static final float[] FACE_NX = {0f, 0f, 1f, -1f, 0f, 0f};
     private static final float[] FACE_NY = {1f, -1f, 0f, 0f, 0f, 0f};
     private static final float[] FACE_NZ = {0f, 0f, 0f, 0f, 1f, -1f};
-    private static final float[] FACE_BASE_SHADE = {1.00f, 0.65f, 0.85f, 0.85f, 0.75f, 0.75f};
+
+    /** Exact noon target palette: top #F8FBFF, sunlit #E4F0FF, shaded #C5DBF8, bottom #AFC8EE. */
+    private static final float TOP_R = 248f / 255f, TOP_G = 251f / 255f, TOP_B = 255f / 255f;
+    private static final float SUNLIT_R = 228f / 255f, SUNLIT_G = 240f / 255f, SUNLIT_B = 255f / 255f;
+    private static final float SHADED_R = 197f / 255f, SHADED_G = 219f / 255f, SHADED_B = 248f / 255f;
+    private static final float BOTTOM_R = 175f / 255f, BOTTOM_G = 200f / 255f, BOTTOM_B = 238f / 255f;
+
+    /** Cool sky-tinted AO crevice multipliers (open=1.0, 1-neighbour crease, 2+-neighbour crevice). */
+    private static final float[] AO_MUL_R = {1.000f, 0.935f, 0.870f};
+    private static final float[] AO_MUL_G = {1.000f, 0.950f, 0.900f};
+    private static final float[] AO_MUL_B = {1.000f, 0.975f, 0.945f};
 
     /** Conservative view-space frustum tangents used if projection matrix reflection is unavailable. */
     private static final float FALLBACK_HALF_TAN_Y = 1.25f;
@@ -72,21 +86,24 @@ public final class CloudRenderer {
 
     /** Reusable per-frame scratch buffers to avoid render-thread allocations. */
     private final List<CloudEngine.Entry> visibleOrder = new ArrayList<>(64);
-    private final float[] faceR = new float[FACE_COUNT];
-    private final float[] faceG = new float[FACE_COUNT];
-    private final float[] faceB = new float[FACE_COUNT];
-    private final int[] facePackedRgba = new int[FACE_COUNT];
+    private final float[] lutR = new float[LUT_SIZE];
+    private final float[] lutG = new float[LUT_SIZE];
+    private final float[] lutB = new float[LUT_SIZE];
+    private final int[] lutPackedRgba = new int[LUT_SIZE];
     private final float[] fogRgb = new float[3];
     private final float[] skyRgb = new float[3];
     private final float[] solarDir = new float[3];
     private final Matrix4f clipMatrix = new Matrix4f();
 
-    /** One-time cached reflective probes for optional MC 26.4 fog/projection fields. */
+    /** One-time cached reflective probes for optional MC 26.4 fog/projection/weather methods. */
     private static volatile boolean reflectionInit;
     private static Method renderSystemProjectionMethod;
     private static Method renderSystemFogColorMethod;
     private static Field levelFogColorField;
     private static Field skyFogColorField;
+    private static volatile boolean weatherReflectionInit;
+    private static Method levelRainLevelMethod;
+    private static Method levelThunderLevelMethod;
 
     public CloudRenderer(CloudEngine.MeshFactory factory, SettingsSource settings) {
         this.engine = new CloudEngine(factory, true);
@@ -241,12 +258,14 @@ public final class CloudRenderer {
         bytes.clear();
 
         celestialDirection(level, solarDir);
-        float daylight = smoothstep(-0.2f, 0.2f, solarDir[1]);
-        float sunset = clamp01(1f - Math.abs(solarDir[1]) / 0.45f) * smoothstep(-0.25f, 0.05f, solarDir[1]);
+        float daylight = smoothstep(-0.25f, 0.02f, solarDir[1]);
+        float sunset = clamp01(1f - Math.abs(solarDir[1]) / 0.42f) * smoothstep(-0.22f, 0.02f, solarDir[1]);
         float nightBrightness = clamp01(s.nightBrightness);
+        float rain = resolveRainLevel(level);
+        float rainDarkening = clamp01(s.rainDarkening);
 
         resolveSkyAndFogColors(state, daylight, sunset, skyRgb, fogRgb);
-        precomputeFaceColors(solarDir, daylight, sunset, nightBrightness, skyRgb);
+        precomputeFaceColors(solarDir, daylight, sunset, nightBrightness, rain, rainDarkening);
 
         float fogR = fogRgb[0];
         float fogG = fogRgb[1];
@@ -267,7 +286,7 @@ public final class CloudRenderer {
             if (!needsFog) {
                 for (int q = 0; q < quads; q++) {
                     int o = q * CloudEngine.FLOATS_PER_QUAD;
-                    int rgba = facePackedRgba[faceIndex(src[o + 12])];
+                    int rgba = lutPackedRgba[shadeLutIndex(src[o + 12])];
                     for (int v = 0; v < VERTS_PER_QUAD; v++) {
                         int vo = o + v * 3;
                         bytes.putFloat(src[vo] + offX);
@@ -292,10 +311,10 @@ public final class CloudRenderer {
                         continue;
                     }
 
-                    int fi = faceIndex(src[o + 12]);
-                    float cr = faceR[fi];
-                    float cg = faceG[fi];
-                    float cb = faceB[fi];
+                    int li = shadeLutIndex(src[o + 12]);
+                    float cr = lutR[li];
+                    float cg = lutG[li];
+                    float cb = lutB[li];
 
                     putFoggedVertex(bytes, vx0, src[o + 1] - camYf, vz0, d0Sq, fogStart, fadeBand, cr, cg, cb, fogR, fogG, fogB);
                     putFoggedVertex(bytes, vx1, src[o + 4] - camYf, vz1, d1Sq, fogStart, fadeBand, cr, cg, cb, fogR, fogG, fogB);
@@ -363,60 +382,110 @@ public final class CloudRenderer {
     }
 
     /**
-     * Precomputes the lit RGB color for all 6 cardinal face directions once per frame.
-     * Enforces directional face shading (top 1.0, +/-X 0.85, +/-Z 0.75, bottom 0.65)
-     * tinted with sun colour and sky ambient so individual cloud cubes remain crisp.
+     * Precomputes the 18-entry (6 face directions x 3 AO levels) colour LUT once per frame.
+     * <p>
+     * Clear noon targets:
+     * <ul>
+     *   <li>Top (+Y): #F8FBFF</li>
+     *   <li>Sunlit side: #E4F0FF</li>
+     *   <li>Shaded side: #C5DBF8</li>
+     *   <li>Bottom (-Y): #AFC8EE</li>
+     * </ul>
+     * Crevices (ao = 1, 2) darken gently with a cool sky-blue tint. Rain darkening
+     * applies strictly when rain > 0.01 (never in clear weather).
      */
     private void precomputeFaceColors(float[] solar, float daylight, float sunset,
-                                      float nightBrightness, float[] sky) {
-        // Sun colour: crisp warm-white at noon, golden-amber near horizon, cool moon at night.
-        float daySunR = 1.00f;
-        float daySunG = lerp(0.99f, 0.68f, sunset);
-        float daySunB = lerp(0.96f, 0.42f, sunset);
-        float sunR = lerp(0.72f, daySunR, daylight);
-        float sunG = lerp(0.80f, daySunG, daylight);
-        float sunB = lerp(0.96f, daySunB, daylight);
-
-        // Sky ambient: clean sky-tinted bounce light so undersides and shaded sides feel airy.
-        float ambR = lerp(0.92f, sky[0], 0.28f);
-        float ambG = lerp(0.94f, sky[1], 0.28f);
-        float ambB = lerp(0.98f, sky[2], 0.28f);
+                                      float nightBrightness, float rain, float rainDarkening) {
+        // Horizontal key-light azimuth: follows the sun east->west and maintains a gentle
+        // high-noon tilt so sunlit sides (#E4F0FF) and shaded sides (#C5DBF8) remain distinct at noon.
+        float keyX = solar[0] + 0.55f * Math.max(0f, solar[1]);
+        float keyZ = 0.45f;
+        float keyLen = (float) Math.sqrt(keyX * keyX + keyZ * keyZ);
+        float sunHx = keyLen > 1e-4f ? keyX / keyLen : 0.774f;
+        float sunHz = keyLen > 1e-4f ? keyZ / keyLen : 0.633f;
 
         float brightness = nightBrightness + (1f - nightBrightness) * daylight;
+        // Apply rain darkening strictly when it is actually raining.
+        float rainMul = rain > 0.01f ? (1f - rainDarkening * 0.65f * rain) : 1f;
+        float stormDesat = rain > 0.01f ? (0.40f * rain) : 0f;
 
-        for (int i = 0; i < FACE_COUNT; i++) {
-            float nx = FACE_NX[i];
-            float ny = FACE_NY[i];
-            float nz = FACE_NZ[i];
-            float incidence = Math.max(0f, nx * solar[0] + ny * solar[1] + nz * solar[2]);
+        // Warm golden sunset highlight and cool periwinkle twilight shadow (matches sunset reference).
+        float warmR = 1.00f, warmG = 0.89f, warmB = 0.75f;
+        float twiR = 0.69f, twiG = 0.75f, twiB = 0.93f;
 
-            float sunMix = ny > 0f ? 0.88f : (ny < 0f ? 0.25f : (0.52f + 0.28f * incidence));
-            float tintR = lerp(ambR, sunR, sunMix);
-            float tintG = lerp(ambG, sunG, sunMix);
-            float tintB = lerp(ambB, sunB, sunMix);
+        for (int face = 0; face < FACE_COUNT; face++) {
+            float nx = FACE_NX[face];
+            float ny = FACE_NY[face];
+            float nz = FACE_NZ[face];
 
-            float dirShade = FACE_BASE_SHADE[i];
-            if (ny == 0f) {
-                dirShade = clamp01(dirShade + 0.04f * incidence * (0.35f + 0.65f * sunset));
+            float baseR, baseG, baseB;
+            float sunExposure;
+            if (ny > 0f) {
+                baseR = TOP_R;
+                baseG = TOP_G;
+                baseB = TOP_B;
+                sunExposure = 0.85f;
+            } else if (ny < 0f) {
+                baseR = BOTTOM_R;
+                baseG = BOTTOM_G;
+                baseB = BOTTOM_B;
+                sunExposure = 0.10f;
+            } else {
+                // Map side alignment with key azimuth smoothly to [0..1] between shaded (#C5DBF8)
+                // and sunlit (#E4F0FF), keeping perpendicular faces subtly separated for crisp cubes.
+                float dot = nx * sunHx + nz * sunHz;
+                float sideLight = clamp01((dot + 0.774f) / 1.548f);
+                baseR = lerp(SHADED_R, SUNLIT_R, sideLight);
+                baseG = lerp(SHADED_G, SUNLIT_G, sideLight);
+                baseB = lerp(SHADED_B, SUNLIT_B, sideLight);
+                sunExposure = sideLight;
             }
 
-            float r = clamp01(dirShade * tintR * brightness);
-            float g = clamp01(dirShade * tintG * brightness);
-            float b = clamp01(dirShade * tintB * brightness);
-            faceR[i] = r;
-            faceG[i] = g;
-            faceB[i] = b;
-            facePackedRgba[i] = packRgba(r, g, b);
+            // Smooth sunrise/sunset shift (zero effect at noon when sunset == 0).
+            if (sunset > 0.001f) {
+                float targetR = lerp(twiR, warmR, sunExposure);
+                float targetG = lerp(twiG, warmG, sunExposure);
+                float targetB = lerp(twiB, warmB, sunExposure);
+                float mix = sunset * 0.72f;
+                baseR = lerp(baseR, targetR, mix);
+                baseG = lerp(baseG, targetG, mix);
+                baseB = lerp(baseB, targetB, mix);
+            }
+
+            // Cool moonlight shift at night (zero effect at noon when daylight == 1).
+            float nightCoolR = lerp(0.84f, 1.00f, daylight);
+            float nightCoolG = lerp(0.90f, 1.00f, daylight);
+            float nightCoolB = lerp(1.04f, 1.00f, daylight);
+            baseR *= brightness * nightCoolR;
+            baseG *= brightness * nightCoolG;
+            baseB *= brightness * nightCoolB;
+
+            // Rain-only storm darkening & slight cool overcast desaturation.
+            if (rain > 0.01f) {
+                float lum = baseR * 0.30f + baseG * 0.59f + baseB * 0.11f;
+                baseR = lerp(baseR, lum * 0.94f, stormDesat) * rainMul;
+                baseG = lerp(baseG, lum * 0.97f, stormDesat) * rainMul;
+                baseB = lerp(baseB, lum * 1.03f, stormDesat) * rainMul;
+            }
+
+            for (int ao = 0; ao < AO_LEVELS; ao++) {
+                int idx = face * AO_LEVELS + ao;
+                float r = clamp01(baseR * AO_MUL_R[ao]);
+                float g = clamp01(baseG * AO_MUL_G[ao]);
+                float b = clamp01(baseB * AO_MUL_B[ao]);
+                lutR[idx] = r;
+                lutG[idx] = g;
+                lutB[idx] = b;
+                lutPackedRgba[idx] = packRgba(r, g, b);
+            }
         }
     }
 
-    private static int faceIndex(float shade) {
-        if (shade >= 0.95f) return 0; // +Y top (1.00)
-        if (shade <= 0.70f) return 1; // -Y bottom (0.65)
-        if (shade >= 0.85f) return 2; // +X east (0.855)
-        if (shade >= 0.80f) return 3; // -X west (0.845)
-        if (shade >= 0.75f) return 4; // +Z south (0.755)
-        return 5;                     // -Z north (0.745)
+    private static int shadeLutIndex(float code) {
+        int idx = (int) (code + 0.5f);
+        if (idx < 0) return 0;
+        if (idx >= LUT_SIZE) return LUT_SIZE - 1;
+        return idx;
     }
 
     private static void putFoggedVertex(ByteBuffer bytes, float vx, float vy, float vz,
@@ -454,8 +523,6 @@ public final class CloudRenderer {
     private static boolean isTileVisible(float minX, float minY, float minZ,
                                          float maxX, float maxY, float maxZ,
                                          Matrix4f mv, Matrix4f clip) {
-        // View-space behind-camera test (forward is -Z in view space):
-        // find minimum vz across the AABB; if even the most-forward corner has vz > 0, it's behind us.
         float m02 = mv.m02(), m12 = mv.m12(), m22 = mv.m22(), m32 = mv.m32();
         float minVz = (m02 >= 0f ? m02 * minX : m02 * maxX)
                 + (m12 >= 0f ? m12 * minY : m12 * maxY)
@@ -466,7 +533,6 @@ public final class CloudRenderer {
         }
 
         if (clip != null) {
-            // Left, right, bottom, top clip planes (identical for standard and reverse-Z projections).
             if (isOutsidePlane(clip.m03() + clip.m00(), clip.m13() + clip.m10(),
                     clip.m23() + clip.m20(), clip.m33() + clip.m30(),
                     minX, minY, minZ, maxX, maxY, maxZ)) {
@@ -490,16 +556,9 @@ public final class CloudRenderer {
             return true;
         }
 
-        // Fallback: conservative 4-side view-space frustum directly from mv.
         float m00 = mv.m00(), m10 = mv.m10(), m20 = mv.m20(), m30 = mv.m30();
         float m01 = mv.m01(), m11 = mv.m11(), m21 = mv.m21(), m31 = mv.m31();
 
-        // Left: vx - vz * (-halfTanX) >= 0  -> vx + (-vz) * halfTanX >= 0 -> vx - vz * halfTanX >= 0?
-        // For forward vz < 0, in-frustum means: -(-vz)*hx <= vx <= (-vz)*hx, i.e.:
-        //   left:   vx - vz * hx >= 0  (since -vz > 0)
-        //   right: -vx - vz * hx >= 0
-        //   bottom: vy - vz * hy >= 0
-        //   top:   -vy - vz * hy >= 0
         if (isOutsidePlane(m00 - m02 * FALLBACK_HALF_TAN_X, m10 - m12 * FALLBACK_HALF_TAN_X,
                 m20 - m22 * FALLBACK_HALF_TAN_X, m30 - m32 * FALLBACK_HALF_TAN_X,
                 minX, minY, minZ, maxX, maxY, maxZ)) {
@@ -533,6 +592,52 @@ public final class CloudRenderer {
     }
 
     /**
+     * Reads live rain/thunder strength from ClientLevel via cached reflection so
+     * MC 26.4 compiles cleanly regardless of weather method signatures. Returns 0
+     * in clear weather.
+     */
+    private static float resolveRainLevel(ClientLevel level) {
+        if (!weatherReflectionInit) {
+            weatherReflectionInit = true;
+            try {
+                levelRainLevelMethod = findFloatWeatherMethod(level.getClass(), "getRainLevel");
+                levelThunderLevelMethod = findFloatWeatherMethod(level.getClass(), "getThunderLevel");
+            } catch (Throwable ignored) {
+                levelRainLevelMethod = null;
+                levelThunderLevelMethod = null;
+            }
+        }
+        float rain = 0f;
+        try {
+            if (levelRainLevelMethod != null) {
+                Object v = levelRainLevelMethod.invoke(level, 1.0f);
+                if (v instanceof Number num) {
+                    rain = Math.max(rain, clamp01(num.floatValue()));
+                }
+            }
+            if (levelThunderLevelMethod != null) {
+                Object v = levelThunderLevelMethod.invoke(level, 1.0f);
+                if (v instanceof Number num) {
+                    rain = Math.max(rain, clamp01(num.floatValue()));
+                }
+            }
+        } catch (Throwable ignored) {
+            return 0f;
+        }
+        return rain;
+    }
+
+    private static Method findFloatWeatherMethod(Class<?> type, String name) {
+        for (Method m : type.getMethods()) {
+            if (m.getName().equals(name) && m.getParameterCount() == 1
+                    && m.getParameterTypes()[0] == float.class) {
+                return m;
+            }
+        }
+        return null;
+    }
+
+    /**
      * Resolves both the ambient sky colour and the horizon fog colour.
      * Never allows daytime clouds to fade to black even if skyRenderState.skyColor
      * is dark or uninitialized in a given render pass.
@@ -541,7 +646,6 @@ public final class CloudRenderer {
                                                float[] outSky, float[] outFog) {
         ensureReflectionInit(state);
 
-        // Fallback Minecraft Overworld sky & horizon fog colours by solar elevation.
         float fallbackSkyR = lerp(0.05f, lerp(0.47f, 0.72f, sunset), daylight);
         float fallbackSkyG = lerp(0.07f, lerp(0.66f, 0.50f, sunset), daylight);
         float fallbackSkyB = lerp(0.14f, lerp(1.00f, 0.44f, sunset), daylight);
@@ -556,7 +660,6 @@ public final class CloudRenderer {
             float sx = clamp01(sky.x());
             float sy = clamp01(sky.y());
             float sz = clamp01(sky.z());
-            // Guard against uninitialized (0,0,0) skyColor during daytime.
             if (sx + sy + sz > 0.02f || daylight <= 0.05f) {
                 outSky[0] = sx;
                 outSky[1] = sy;
@@ -570,13 +673,10 @@ public final class CloudRenderer {
             outSky[2] = fallbackSkyB;
         }
 
-        // First try to read the live engine fog colour if exposed on RenderSystem or render state.
         if (tryReadLiveFogColor(state, outFog) && (outFog[0] + outFog[1] + outFog[2] > 0.02f || daylight <= 0.05f)) {
             return;
         }
 
-        // Otherwise blend live sky colour toward the brighter horizon haze so distant
-        // clouds disappear seamlessly into the Overworld horizon instead of darkening.
         if (hasSky) {
             outFog[0] = clamp01(lerp(outSky[0], fallbackHorizonR, 0.48f));
             outFog[1] = clamp01(lerp(outSky[1], fallbackHorizonG, 0.48f));
