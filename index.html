@@ -53,6 +53,7 @@
   <canvas id="view" data-testid="cloud-canvas"></canvas>
   <div class="controls" role="toolbar" aria-label="Camera, time, and shading preview">
     <button id="btn-ground" type="button" class="active">Ground</button>
+    <button id="btn-overhead" type="button">Overhead</button>
     <button id="btn-side" type="button">Cloud Height</button>
     <button id="btn-horizon" type="button">Wide Horizon</button>
     <span class="sep" aria-hidden="true"></span>
@@ -66,7 +67,8 @@
   <script>
     const SEED = 0x5CA1E5n;
     const BASE_Y = 192;
-    const MAX_H = 150;
+    const GRID_BOTTOM_Y = BASE_Y - 12;
+    const MAX_H = 280;
     const GRID = 148;
     const REACH = 145;
     const MAX_R = 1.38;
@@ -75,10 +77,10 @@
     const FOG_END = 1536;
     const FOG_START = FOG_END * 0.48;
 
-    const RAY_DIST = [5, 11, 19, 29, 42, 58];
-    const RAY_WEIGHT = [0.28, 0.34, 0.42, 0.50, 0.58, 0.66];
-    const SUN_EXTINCTION_K = 0.85;
-    const MERGE_TOL = 0.020;
+    const RAY_DIST = [3, 7, 13, 22, 34, 50];
+    const RAY_WEIGHT = [0.36, 0.40, 0.42, 0.46, 0.50, 0.54];
+    const SUN_EXTINCTION_K = 1.20;
+    const MERGE_TOL = 0.022;
     const EDGE_EPS = 0.002;
 
     const TIME_PRESETS = {
@@ -94,8 +96,8 @@
         fogCol: [0.68, 0.83, 0.99],
         groundNear: [0.68, 0.52, 0.39],
         groundFar: [0.68, 0.83, 0.99],
-        shadow: [174 / 255, 203 / 255, 234 / 255], // #AECBEA
-        mid: [221 / 255, 235 / 255, 250 / 255],    // #DDEBFA
+        shadow: [196 / 255, 220 / 255, 248 / 255], // #C4DCF8
+        mid: [228 / 255, 240 / 255, 254 / 255],    // #E4F0FE
         sunlit: [1, 1, 1],                         // #FFFFFF
       },
       sunset: {
@@ -161,6 +163,13 @@
     const clamp01 = v => v < 0 ? 0 : (v > 1 ? 1 : v);
     const smoothstep = (e0, e1, v) => { const t = clamp01((v - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
 
+    function valueNoise2D(x, z) {
+      const x0 = Math.floor(x), z0 = Math.floor(z);
+      const fx = fade(x - x0), fz = fade(z - z0);
+      const a = lerp(random3(x0, 0, z0), random3(x0 + 1, 0, z0), fx);
+      const b = lerp(random3(x0, 0, z0 + 1), random3(x0 + 1, 0, z0 + 1), fx);
+      return lerp(a, b, fz);
+    }
     function valueNoise3(x, y, z) {
       const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z);
       const fx = fade(x - x0), fy = fade(y - y0), fz = fade(z - z0);
@@ -171,11 +180,16 @@
       return lerp(a, b, fz);
     }
     function radiusScale3D(wx, wy, wz) {
-      const n1 = valueNoise3(wx / 22, wy / 18, wz / 22);
-      const n2 = valueNoise3(wx / 10 + 17.3, wy / 9 - 9.1, wz / 10 + 23.7);
-      const n3 = valueNoise3(wx / 5.0 + 41.7, wy / 4.6 - 13.4, wz / 5.0 + 29.1);
-      const combined = (n1 * 0.34 + n2 * 0.34 + n3 * 0.32 - 0.5) * 2.0;
+      const n1 = valueNoise3(wx / 20, wy / 16, wz / 20);
+      const n2 = valueNoise3(wx / 9.5 + 17.3, wy / 8.5 - 9.1, wz / 9.5 + 23.7);
+      const n3 = valueNoise3(wx / 4.4 + 41.7, wy / 4.2 - 13.4, wz / 4.4 + 29.1);
+      const combined = (n1 * 0.32 + n2 * 0.34 + n3 * 0.34 - 0.5) * 2.0;
       return 1.0 + 0.36 * combined;
+    }
+    function undersideFloor(wx, wz) {
+      const n1 = valueNoise2D(wx / 22 + 7.1, wz / 22 - 3.4);
+      const n2 = valueNoise2D(wx / 9.5 - 15.2, wz / 9.5 + 19.8);
+      return BASE_Y - 10 + (n1 * 0.60 + n2 * 0.40) * 24;
     }
     function legacyCubeJitter(ix, iy, iz) {
       let h = (Math.imul(ix, 0x27D4EB2D) ^ Math.imul(iy, 0x165667B1) ^ Math.imul(iz, 0x9E3779B9)) | 0;
@@ -193,20 +207,21 @@
       const gz1 = Math.floor((maxZ + REACH) / GRID);
       const out = [];
       const add = (ex, ey, ez, rx, ry, rz, isPuff) => {
-        const top = BASE_Y + MAX_H - 4;
+        const top = GRID_BOTTOM_Y + MAX_H - 4;
         if (ey + ry * MAX_R > top) ey = Math.max(BASE_Y + 8, top - ry * MAX_R);
         if (ex + rx * MAX_R < minX || ex - rx * MAX_R > maxX || ez + rz * MAX_R < minZ || ez - rz * MAX_R > maxZ) return;
         out.push({ ex, ey, ez, rx, ry, rz, irx: 1 / rx, iry: 1 / ry, irz: 1 / rz, isPuff });
       };
-      const emitSubLumps = (rng, px, py, pz, rx, ry, rz, count) => {
+      const emitSubLumps = (rng, px, py, pz, rx, ry, rz, count, includeUnder) => {
         for (let k = 0; k < count; k++) {
           const a = rng() * Math.PI * 2;
-          const radFrac = lerp(0.45, 0.85, rng());
-          const yFrac = lerp(0.32, 0.88, rng());
-          const sFrac = lerp(0.27, 0.36, rng());
+          const under = includeUnder && k >= count - 2;
+          const radFrac = under ? lerp(0.20, 0.72, rng()) : lerp(0.45, 0.85, rng());
+          const yFrac = under ? lerp(-0.82, -0.35, rng()) : lerp(0.30, 0.88, rng());
+          const sFrac = lerp(0.28, 0.37, rng());
           add(
             px + Math.cos(a) * rx * radFrac,
-            Math.max(BASE_Y + 4, py + ry * yFrac),
+            under ? Math.max(BASE_Y - 6, py + ry * yFrac) : Math.max(BASE_Y + 4, py + ry * yFrac),
             pz + Math.sin(a) * rz * radFrac,
             rx * sFrac, ry * sFrac, rz * sFrac, false
           );
@@ -218,13 +233,13 @@
           let seq = 1;
           const rng = () => random3(gx, seq++, gz);
           if (rng() < 0.28) {
-            if (stepCells >= 4) {
+            if (stepCells >= 8) {
               const hCount = 1 + Math.floor(rng() * 2);
               for (let i = 0; i < hCount; i++) {
-                const hx = (gx + 0.15 + 0.70 * rng()) * GRID;
-                const hz = (gz + 0.15 + 0.70 * rng()) * GRID;
+                const hx = (gx + 0.18 + 0.64 * rng()) * GRID;
+                const hz = (gz + 0.18 + 0.64 * rng()) * GRID;
                 const rx = lerp(18, 30, rng()), rz = lerp(18, 30, rng()), ry = lerp(11, 18, rng());
-                const hy = BASE_Y + lerp(6, 18, rng());
+                const hy = BASE_Y + lerp(8, 20, rng());
                 add(hx, hy, hz, rx, ry, rz, false);
               }
             }
@@ -234,76 +249,122 @@
           const cz = (gz + 0.15 + 0.70 * rng()) * GRID;
           if (cx + REACH < minX || cx - REACH > maxX || cz + REACH < minZ || cz - REACH > maxZ) continue;
 
-          const isTower = rng() > 0.34;
-          const scaleXZ = isTower ? lerp(0.98, 1.24, rng()) : lerp(0.68, 0.94, rng());
-          const scaleY = isTower ? lerp(1.08, 1.42, rng()) : lerp(0.56, 0.86, rng());
-          const baseCount = isTower ? (4 + Math.floor(rng() * 3)) : (3 + Math.floor(rng() * 3));
-          const midCount = isTower ? (5 + Math.floor(rng() * 4)) : (3 + Math.floor(rng() * 3));
-          const topCount = isTower ? (4 + Math.floor(rng() * 3)) : (2 + Math.floor(rng() * 3));
-          const doSubLumps = stepCells <= 1;
+          const typeRoll = rng();
+          const isTower = typeRoll < 0.36;
+          const isMedium = !isTower && typeRoll < 0.72;
+          const scaleXZ = isTower ? lerp(0.66, 0.88, rng()) : (isMedium ? lerp(0.76, 1.02, rng()) : lerp(0.46, 0.70, rng()));
+          const scaleY = isTower ? lerp(1.65, 2.20, rng()) : (isMedium ? lerp(0.72, 1.05, rng()) : lerp(0.42, 0.68, rng()));
+          const baseCount = isTower ? (3 + Math.floor(rng() * 2)) : (isMedium ? (3 + Math.floor(rng() * 3)) : (2 + Math.floor(rng() * 2)));
+          const midCount = isTower ? (5 + Math.floor(rng() * 3)) : (isMedium ? (4 + Math.floor(rng() * 3)) : (2 + Math.floor(rng() * 2)));
+          const topCount = isTower ? (8 + Math.floor(rng() * 4)) : (isMedium ? (3 + Math.floor(rng() * 3)) : (1 + Math.floor(rng() * 2)));
+          const doSubLumps = stepCells <= 2;
+          const doLightSub = stepCells === 4;
 
           for (let i = 0; i < baseCount; i++) {
             const angle = (i / baseCount) * Math.PI * 2 + (rng() - 0.5) * 0.85;
-            const dist = (i === 0 ? rng() * 12 : lerp(18, 42, rng())) * scaleXZ;
-            const rx = lerp(26, 38, rng()) * scaleXZ, rz = lerp(26, 38, rng()) * scaleXZ, ry = lerp(18, 28, rng()) * scaleY;
-            const ex = cx + Math.cos(angle) * dist, ey = BASE_Y + lerp(2, 12, rng()), ez = cz + Math.sin(angle) * dist;
+            const dist = (i === 0 ? rng() * 10 : lerp(15, 34, rng())) * scaleXZ;
+            const rx = lerp(24, 34, rng()) * scaleXZ, rz = lerp(24, 34, rng()) * scaleXZ;
+            const ry = lerp(15, 24, rng()) * (isTower ? 1.15 : scaleY);
+            const ex = cx + Math.cos(angle) * dist, ey = BASE_Y + lerp(8, 20, rng()), ez = cz + Math.sin(angle) * dist;
             add(ex, ey, ez, rx, ry, rz, false);
-            if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 3);
+            if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 4, true);
+            else if (doLightSub) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 1, false);
           }
           for (let i = 0; i < midCount; i++) {
-            const angle = (i / midCount) * Math.PI * 2 + (rng() - 0.5) * 1.0;
-            const dist = lerp(10, 40, rng()) * scaleXZ;
-            const rx = lerp(18, 30, rng()) * scaleXZ, rz = lerp(18, 30, rng()) * scaleXZ, ry = lerp(18, 28, rng()) * scaleY;
-            const ex = cx + Math.cos(angle) * dist, ey = BASE_Y + lerp(20, 52, rng()) * scaleY, ez = cz + Math.sin(angle) * dist;
+            const angle = (i / midCount) * Math.PI * 2 + (rng() - 0.5) * 0.95;
+            const dist = lerp(8, isTower ? 28 : 36, rng()) * scaleXZ;
+            const rx = lerp(17, 27, rng()) * scaleXZ, rz = lerp(17, 27, rng()) * scaleXZ;
+            const ry = lerp(16, 25, rng()) * (isTower ? 1.35 : scaleY);
+            const ex = cx + Math.cos(angle) * dist, ey = BASE_Y + lerp(24, 54, rng()) * Math.min(1.55, scaleY), ez = cz + Math.sin(angle) * dist;
             add(ex, ey, ez, rx, ry, rz, false);
-            if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 3);
+            if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 3, false);
+            else if (doLightSub) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 1, false);
           }
-          const turretCount = isTower ? (2 + Math.floor(rng() * 2)) : (1 + Math.floor(rng() * 2));
-          const tx = [], tz = [], tb = [];
-          for (let t = 0; t < turretCount; t++) {
-            const a = (t / turretCount) * Math.PI * 2 + rng() * 1.4;
-            const d = (t === 0 ? rng() * 14 : lerp(18, 34, rng())) * scaleXZ;
-            tx.push(cx + Math.cos(a) * d); tz.push(cz + Math.sin(a) * d);
-            tb.push(t === 0 ? 1.0 : lerp(0.65, 0.90, rng()));
+          if (isTower) {
+            const turretCount = 2 + Math.floor(rng() * 2);
+            const heightScale = clamp01((scaleY - 1.50) / 0.80) * 0.28 + 0.86;
+            for (let t = 0; t < turretCount; t++) {
+              const a = (t / turretCount) * Math.PI * 2 + rng() * 1.1;
+              const d = (t === 0 ? rng() * 9 : lerp(14, 25, rng())) * scaleXZ;
+              const tx = cx + Math.cos(a) * d, tz = cz + Math.sin(a) * d;
+              const peakH = (t === 0 ? lerp(175, 236, rng()) : (t === 1 ? lerp(124, 178, rng()) : lerp(88, 134, rng()))) * heightScale;
+              const startH = 42;
+              const segments = Math.max(4, Math.min(8, Math.ceil((peakH - startH) / 22)));
+              for (let seg = 0; seg < segments; seg++) {
+                const frac = segments <= 1 ? 1 : seg / (segments - 1);
+                const jitA = rng() * Math.PI * 2;
+                const jitD = lerp(0, 5.5 * (1 - 0.65 * frac), rng()) * scaleXZ;
+                const taper = 1 - 0.58 * frac;
+                const rx = lerp(16, 22, rng()) * scaleXZ * taper;
+                const rz = lerp(16, 22, rng()) * scaleXZ * taper;
+                const ry = lerp(21, 28, rng()) * (1 - 0.22 * frac);
+                const ey = BASE_Y + lerp(startH, peakH, frac);
+                const ex = tx + Math.cos(jitA) * jitD, ez = tz + Math.sin(jitA) * jitD;
+                add(ex, ey, ez, rx, ry, rz, false);
+                if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 2, false);
+              }
+            }
+          } else {
+            const turretCount = isMedium ? (1 + Math.floor(rng() * 2)) : 1;
+            const tx = [], tz = [], tb = [];
+            for (let t = 0; t < turretCount; t++) {
+              const a = (t / turretCount) * Math.PI * 2 + rng() * 1.2;
+              const d = (t === 0 ? rng() * 10 : lerp(16, 30, rng())) * scaleXZ;
+              tx.push(cx + Math.cos(a) * d); tz.push(cz + Math.sin(a) * d);
+              tb.push(t === 0 ? 1.0 : lerp(0.72, 0.94, rng()));
+            }
+            const tiers = Math.max(1, Math.floor((topCount + turretCount - 1) / turretCount));
+            for (let i = 0; i < topCount; i++) {
+              const t = i % turretCount;
+              const tier = Math.floor(i / turretCount) / Math.max(1, tiers - 1);
+              const a = rng() * Math.PI * 2;
+              const d = lerp(0, 12 * (1 - 0.45 * tier), rng()) * scaleXZ;
+              const taper = 1 - 0.28 * tier;
+              const rx = lerp(12, 20, rng()) * scaleXZ * taper;
+              const rz = lerp(12, 20, rng()) * scaleXZ * taper;
+              const ry = lerp(12, 20, rng()) * scaleY * (1 - 0.18 * tier);
+              const ex = tx[t] + Math.cos(a) * d;
+              const ey = BASE_Y + lerp(36, 92, clamp01(tier * 0.65 + rng() * 0.35)) * scaleY * tb[t];
+              const ez = tz[t] + Math.sin(a) * d;
+              add(ex, ey, ez, rx, ry, rz, false);
+              if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 2, false);
+            }
           }
-          const tiers = Math.max(1, Math.floor((topCount + turretCount - 1) / turretCount));
-          for (let i = 0; i < topCount; i++) {
-            const t = i % turretCount;
-            const tier = Math.floor(i / turretCount) / tiers;
-            const a = rng() * Math.PI * 2;
-            const d = lerp(0, 14 * (1 - 0.35 * tier), rng()) * scaleXZ;
-            const rx = lerp(13, 23, rng()) * scaleXZ * (1 - 0.20 * tier);
-            const rz = lerp(13, 23, rng()) * scaleXZ * (1 - 0.20 * tier);
-            const ry = lerp(13, 23, rng()) * scaleY * (1 - 0.14 * tier);
-            const ex = tx[t] + Math.cos(a) * d;
-            const ey = BASE_Y + lerp(44, 94, tier * 0.65 + rng() * 0.35) * scaleY * tb[t];
-            const ez = tz[t] + Math.sin(a) * d;
-            add(ex, ey, ez, rx, ry, rz, false);
-            if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 2);
-          }
-          const puffCount = stepCells <= 1 ? (10 + Math.floor(rng() * 5)) : 3;
-          for (let i = 0; i < puffCount; i++) {
-            const a = (i / puffCount) * Math.PI * 2 + (rng() - 0.5) * 0.6;
-            const hp = i % 3 === 0;
-            const dist = (hp ? lerp(20, 56, rng()) : lerp(50, 86, rng())) * scaleXZ;
-            add(cx + Math.cos(a) * dist, hp ? BASE_Y + lerp(56, 114, rng()) * scaleY : BASE_Y + lerp(4, 44, rng()) * scaleY,
-              cz + Math.sin(a) * dist, lerp(3.8, 7.2, rng()), lerp(3.5, 6.8, rng()), lerp(3.8, 7.2, rng()), true);
+          const clumpCount = stepCells <= 2 ? (4 + Math.floor(rng() * 3)) : 2;
+          for (let i = 0; i < clumpCount; i++) {
+            const a = (i / clumpCount) * Math.PI * 2 + (rng() - 0.5) * 0.65;
+            const hp = i % 2 === 0;
+            const dist = (hp ? lerp(22, 50, rng()) : lerp(42, 70, rng())) * scaleXZ;
+            const px = cx + Math.cos(a) * dist, pz = cz + Math.sin(a) * dist;
+            const py = hp ? BASE_Y + lerp(58, isTower ? 185 : 98, rng()) * Math.min(1.4, scaleY) : BASE_Y + lerp(14, 44, rng());
+            const lobes = 2 + Math.floor(rng() * 2);
+            for (let l = 0; l < lobes; l++) {
+              const ox = l === 0 ? 0 : lerp(-3.6, 3.6, rng());
+              const oy = l === 0 ? 0 : lerp(-2.6, 2.8, rng());
+              const oz = l === 0 ? 0 : lerp(-3.6, 3.6, rng());
+              add(px + ox, py + oy, pz + oz, lerp(3.2, 5.2, rng()), lerp(2.8, 4.6, rng()), lerp(3.2, 5.2, rng()), true);
+            }
           }
         }
       }
       return out;
     }
 
-    function evaluatePoint(wx, wy, wz, ells, sx, sy, sz) {
-      if (wy < BASE_Y) return null;
+    function evaluateColumnPoint(wx, wy, wz, localFloor, colElls, ells, sx, sy, sz) {
+      if (wy < localFloor) return null;
       let ev = false, rSq = 1, res = 0;
-      let bestCoreIdx = -1, bestCoreD2 = 1e9;
+      let bestCoreIdx = -1, bestCoreD2 = 1e9, nearCore1D2 = 1e9, nearCore2D2 = 1e9;
       let bestPuffIdx = -1, bestPuffD2 = 1e9;
-      for (let i = 0; i < ells.length; i++) {
+      for (let c = 0; c < colElls.length; c++) {
+        const i = colElls[c];
         const e = ells[i];
         const dx = (wx - e.ex) * e.irx, dy = (wy - e.ey) * e.iry, dz = (wz - e.ez) * e.irz;
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > MAX_R_SQ) continue;
+        if (!e.isPuff) {
+          if (d2 < nearCore1D2) { nearCore2D2 = nearCore1D2; nearCore1D2 = d2; }
+          else if (d2 < nearCore2D2) { nearCore2D2 = d2; }
+        }
         let inside = false;
         if (d2 < MIN_R_SQ) {
           inside = true;
@@ -324,14 +385,21 @@
       const best = ells[res === 2 ? bestCoreIdx : bestPuffIdx];
       const dx = (wx - best.ex) * best.irx, dy = (wy - best.ey) * best.iry, dz = (wz - best.ez) * best.irz;
       const invLen = 1 / Math.max(0.15, Math.hypot(dx, dy, dz));
-      const lumpTop = clamp01((dy + 0.45) / 1.05);
-      const lumpSun = clamp01(((dx * sx + dy * sy + dz * sz) * invLen) * 0.55 + 0.55);
-      return { kind: res, lump: 0.65 * lumpTop + 0.35 * lumpSun };
+      const lumpTop = clamp01((dy + 0.35) / 1.00);
+      const lumpSun = clamp01(((dx * sx + dy * sy + dz * sz) * invLen) * 0.62 + 0.48);
+      const d2Ref = res === 2 ? bestCoreD2 : bestPuffD2;
+      const rimRadial = clamp01((d2Ref - 0.50) / 0.48);
+      const creaseDepth = res === 2 ? clamp01((1.28 - nearCore2D2) / 0.52) : 0;
+      const underBelly = dy < -0.15 ? 0.10 * (1 - creaseDepth) * rimRadial : 0;
+      return {
+        kind: res,
+        lump: clamp01(0.50 * lumpTop + 0.32 * lumpSun + 0.18 * rimRadial + underBelly - 0.34 * creaseDepth),
+      };
     }
 
-    // Build tile geometry once and cache occupancy per tile so time switches only relight.
+    // Build tile geometry once with LOD step (2 -> 4 -> 8 -> 16 blocks) so near clouds have 2-block detail.
     const TILE_SIZE = 128;
-    const TILE_R = 11;
+    const TILE_R = 10;
     const tileCache = [];
 
     function buildTileGeometry() {
@@ -340,9 +408,9 @@
         for (let rx = -TILE_R; rx <= TILE_R; rx++) {
           const tcx = rx * TILE_SIZE + 64, tcz = rz * TILE_SIZE + 64;
           if (tcx * tcx + tcz * tcz > (FOG_END + 96) * (FOG_END + 96)) continue;
-          const cheb = Math.max(Math.abs(rx), Math.abs(rz));
-          const step = cheb <= 2 ? 4 : (cheb <= 4 ? 8 : 16);
-          const stepCells = step / 4;
+          const cheb = Math.max(Math.abs(rx), Math.abs(rz + 1));
+          const step = cheb <= 1 ? 2 : (cheb <= 3 ? 4 : (cheb <= 6 ? 8 : 16));
+          const stepCells = step / 2;
           const n = TILE_SIZE / step;
           const pad = 1;
           const w = n + pad * 2;
@@ -352,6 +420,7 @@
           if (!ells.length) continue;
 
           const occ = new Uint8Array(w * w * ny);
+          const lumpArr = new Float32Array(w * w * ny);
           const idx = (x, y, z) => (y * w + z) * w + x;
           let any = false;
 
@@ -361,29 +430,52 @@
             for (let x = -pad; x < n + pad; x++) {
               const wx = ox + (x + 0.5) * step;
               const gx = x + pad;
-              let maxY = -1;
+              const colElls = [];
+              let minY = 1e9, maxY = -1e9;
               for (let i = 0; i < ells.length; i++) {
                 const e = ells[i];
                 const dx = (wx - e.ex) * e.irx, dz = (wz - e.ez) * e.irz;
                 if (dx * dx + dz * dz <= MAX_R_SQ) {
-                  const top = e.ey + e.ry * MAX_R;
+                  colElls.push(i);
+                  const top = e.ey + e.ry * MAX_R, bot = e.ey - e.ry * MAX_R;
                   if (top > maxY) maxY = top;
+                  if (bot < minY) minY = bot;
                 }
               }
-              if (maxY < BASE_Y) continue;
-              const topL = Math.min(ny, Math.ceil((maxY - BASE_Y) / step));
-              for (let y = 0; y < topL; y++) {
-                const wy = BASE_Y + (y + 0.5) * step;
-                const pt = evaluatePoint(wx, wy, wz, ells, 0, 1, 0.08);
+              if (!colElls.length || maxY < GRID_BOTTOM_Y) continue;
+              const localFloor = undersideFloor(wx, wz);
+              const colMinY = Math.max(localFloor, minY);
+              if (maxY < colMinY) continue;
+              const startL = Math.max(0, Math.floor((colMinY - GRID_BOTTOM_Y) / step));
+              const topL = Math.min(ny, Math.ceil((maxY - GRID_BOTTOM_Y) / step));
+              for (let y = startL; y < topL; y++) {
+                const wy = GRID_BOTTOM_Y + (y + 0.5) * step;
+                const pt = evaluateColumnPoint(wx, wy, wz, localFloor, colElls, ells, 0, 1, 0.08);
                 if (pt) {
-                  occ[idx(gx, y, gz)] = pt.kind;
+                  const vi = idx(gx, y, gz);
+                  occ[vi] = pt.kind;
+                  lumpArr[vi] = pt.lump;
                   if (x >= 0 && x < n && z >= 0 && z < n) any = true;
                 }
               }
             }
           }
           if (!any) continue;
-          tileCache.push({ ox, oz, step, stepCells, n, pad, w, ny, occ });
+
+          // Remove single isolated 1-cube specks in interior so puffs stay 5-20 cube clumps.
+          const isO = (xx, yy, zz) => xx >= 0 && xx < w && zz >= 0 && zz < w && yy >= 0 && yy < ny && occ[idx(xx, yy, zz)] !== 0;
+          for (let y = 0; y < ny; y++) {
+            for (let z = 0; z < n; z++) {
+              const gz = z + pad;
+              for (let x = 0; x < n; x++) {
+                const gx = x + pad, vi = idx(gx, y, gz);
+                if (occ[vi] && !isO(gx,y+1,gz) && !isO(gx,y-1,gz) && !isO(gx+1,y,gz) && !isO(gx-1,y,gz) && !isO(gx,y,gz+1) && !isO(gx,y,gz-1)) {
+                  occ[vi] = 0;
+                }
+              }
+            }
+          }
+          tileCache.push({ ox, oz, step, stepCells, n, pad, w, ny, occ, lumpArr });
         }
       }
     }
@@ -553,7 +645,7 @@
           }
         };
         for (let y = 0; y < ny; y++) {
-          const y0 = BASE_Y + y * step, y1 = y0 + step, cy = (y0 + y1) * 0.5;
+          const y0 = GRID_BOTTOM_Y + y * step, y1 = y0 + step, cy = (y0 + y1) * 0.5;
           for (let z = 0; z < n; z++) {
             const z0 = oz + z * step, z1 = z0 + step, cz = (z0 + z1) * 0.5, gz = z + pad;
             for (let x = 0; x < n; x++) {
@@ -627,31 +719,32 @@
       };
 
       for (const tile of tileCache) {
-        const { ox, oz, step, stepCells, n, pad, w, ny, occ } = tile;
+        const { ox, oz, step, stepCells, n, pad, w, ny, occ, lumpArr } = tile;
         const idx = (x, y, z) => (y * w + z) * w + x;
+        const isO = (xx, yy, zz) => xx >= 0 && xx < w && zz >= 0 && zz < w && yy >= 0 && yy < ny && occ[idx(xx, yy, zz)] !== 0;
         const sunElls = gather(
-          ox - pad * step + Math.min(0, SUN_DIR[0] * 60),
-          ox + (n + pad) * step + Math.max(0, SUN_DIR[0] * 60),
-          oz - pad * step + Math.min(0, SUN_DIR[2] * 60),
-          oz + (n + pad) * step + Math.max(0, SUN_DIR[2] * 60),
+          ox - pad * step + Math.min(0, SUN_DIR[0] * 54),
+          ox + (n + pad) * step + Math.max(0, SUN_DIR[0] * 54),
+          oz - pad * step + Math.min(0, SUN_DIR[2] * 54),
+          oz + (n + pad) * step + Math.max(0, SUN_DIR[2] * 54),
           stepCells
         );
-        const tileElls = gather(ox - pad * step, ox + (n + pad) * step, oz - pad * step, oz + (n + pad) * step, stepCells);
         const raw = new Float32Array(w * w * ny);
         for (let y = 0; y < ny; y++) {
-          const wy = BASE_Y + (y + 0.5) * step;
-          for (let gz = 0; gz < w; gz++) {
-            const wz = oz + (gz - pad + 0.5) * step;
-            for (let gx = 0; gx < w; gx++) {
-              const i = idx(gx, y, gz);
+          const wy = GRID_BOTTOM_Y + (y + 0.5) * step;
+          for (let z = 0; z < n; z++) {
+            const gz = z + pad, wz = oz + (z + 0.5) * step;
+            for (let x = 0; x < n; x++) {
+              const gx = x + pad, i = idx(gx, y, gz);
               if (!occ[i]) continue;
-              const wx = ox + (gx - pad + 0.5) * step;
+              if (isO(gx,y+1,gz) && isO(gx,y-1,gz) && isO(gx+1,y,gz) && isO(gx-1,y,gz) && isO(gx,y,gz+1) && isO(gx,y,gz-1)) continue;
+              const wx = ox + (x + 0.5) * step;
               let filled = 0;
               for (let s = 0; s < RAY_DIST.length; s++) {
                 const px = wx + SUN_DIR[0] * RAY_DIST[s];
                 const py = wy + SUN_DIR[1] * RAY_DIST[s];
                 const pz = wz + SUN_DIR[2] * RAY_DIST[s];
-                if (py < BASE_Y) continue;
+                if (py < GRID_BOTTOM_Y) continue;
                 let minD2 = 100;
                 for (let ei = 0; ei < sunElls.length; ei++) {
                   const e = sunElls[ei];
@@ -662,14 +755,16 @@
                 if (minD2 < 1.35) filled += smoothstep(1.16, 0.48, Math.sqrt(minD2)) * RAY_WEIGHT[s];
               }
               const sunLight = Math.exp(-SUN_EXTINCTION_K * filled);
-              const pt = evaluatePoint(wx, wy, wz, tileElls, SUN_DIR[0], SUN_DIR[1], SUN_DIR[2]);
-              const lump = pt ? pt.lump : 0.5;
-              raw[i] = clamp01(0.10 + 0.48 * sunLight * (0.38 + 0.62 * lump) + 0.44 * lump);
+              const lump = lumpArr[i];
+              const skyRim = !isO(gx, y + 1, gz) || (y + 2 < ny && !isO(gx, y + 2, gz));
+              const sideRim = !isO(gx+1,y,gz) || !isO(gx-1,y,gz) || !isO(gx,y,gz+1) || !isO(gx,y,gz-1);
+              let rimBoost = (skyRim ? 0.18 : (sideRim ? 0.11 * sunLight : 0)) * clamp01(lump * 1.15);
+              if (wy <= BASE_Y + 10 && !isO(gx, y - 1, gz)) rimBoost *= 0.25;
+              raw[i] = clamp01(0.05 + 0.54 * sunLight * (0.26 + 0.74 * lump) + 0.36 * lump + rimBoost);
             }
           }
         }
 
-        const isO = (xx, yy, zz) => xx >= 0 && xx < w && zz >= 0 && zz < w && yy >= 0 && yy < ny && occ[idx(xx, yy, zz)] !== 0;
         const cornerAO = (ax, ay, az, u1x, u1y, u1z, u2x, u2y, u2z) => {
           const s1 = isO(ax + u1x, ay + u1y, az + u1z);
           const s2 = isO(ax + u2x, ay + u2y, az + u2z);
@@ -704,7 +799,7 @@
               }
             }
             if (!anyM) continue;
-            const py = BASE_Y + (y + cyPl) * step;
+            const py = GRID_BOTTOM_Y + (y + cyPl) * step;
             for (let z = 0; z < n; z++) {
               for (let x = 0; x < n; x++) {
                 const v = mask[z * n + x];
@@ -773,7 +868,7 @@
                 }
                 for (let dy = 0; dy < rh; dy++) for (let dz = 0; dz < rw; dz++) mask[(y + dy) * n + z + dz] = 0;
                 const z0 = oz + z * step - EDGE_EPS, z1 = oz + (z + rw) * step + EDGE_EPS;
-                const y0 = BASE_Y + y * step - EDGE_EPS, y1 = BASE_Y + (y + rh) * step + EDGE_EPS;
+                const y0 = GRID_BOTTOM_Y + y * step - EDGE_EPS, y1 = GRID_BOTTOM_Y + (y + rh) * step + EDGE_EPS;
                 const dst = v === 2 ? edgeVerts : coreVerts, op = v === 2 ? 0.70 : 1.0;
                 const l00 = corners[(y * n + z) * 4];
                 const l10 = corners[(y * n + z + rw - 1) * 4 + 1];
@@ -826,7 +921,7 @@
                 }
                 for (let dy = 0; dy < rh; dy++) for (let dx = 0; dx < rw; dx++) mask[(y + dy) * n + x + dx] = 0;
                 const x0 = ox + x * step - EDGE_EPS, x1 = ox + (x + rw) * step + EDGE_EPS;
-                const y0 = BASE_Y + y * step - EDGE_EPS, y1 = BASE_Y + (y + rh) * step + EDGE_EPS;
+                const y0 = GRID_BOTTOM_Y + y * step - EDGE_EPS, y1 = GRID_BOTTOM_Y + (y + rh) * step + EDGE_EPS;
                 const dst = v === 2 ? edgeVerts : coreVerts, op = v === 2 ? 0.70 : 1.0;
                 const l00 = corners[(y * n + x) * 4];
                 const l10 = corners[(y * n + x + rw - 1) * 4 + 1];
@@ -904,7 +999,7 @@
     let compare = params.get("compare") || "after";
 
     function syncButtons() {
-      for (const m of ["ground", "side", "horizon"]) {
+      for (const m of ["ground", "overhead", "side", "horizon"]) {
         document.getElementById("btn-" + m).classList.toggle("active", mode === m);
       }
       for (const t of ["day", "sunset", "night"]) {
@@ -918,6 +1013,7 @@
     function setCompare(next) { compare = next; syncButtons(); draw(); }
 
     document.getElementById("btn-ground").onclick = () => setMode("ground");
+    document.getElementById("btn-overhead").onclick = () => setMode("overhead");
     document.getElementById("btn-side").onclick = () => setMode("side");
     document.getElementById("btn-horizon").onclick = () => setMode("horizon");
     document.getElementById("btn-day").onclick = () => setTime("day");
@@ -934,10 +1030,12 @@
       gl.viewport(0, 0, w, h);
 
       const cam = mode === "ground"
-        ? { x: 24, y: 124, z: -210, pitch: 0.13, yaw: -0.01 }
+        ? { x: 24, y: 120, z: -210, pitch: 0.16, yaw: -0.02 }
+        : mode === "overhead"
+        ? { x: 42, y: 126, z: -48, pitch: 0.88, yaw: 0.18 }
         : mode === "side"
-        ? { x: -45, y: 248, z: -135, pitch: 0.03, yaw: 0.16 }
-        : { x: 10, y: 158, z: -165, pitch: 0.10, yaw: -0.04 };
+        ? { x: -48, y: 268, z: -155, pitch: 0.04, yaw: 0.16 }
+        : { x: 10, y: 148, z: -175, pitch: 0.14, yaw: -0.04 };
 
       const fovY = 72 * Math.PI / 180;
       const proj = mat4Perspective(fovY, w / h, 4, 2600);
