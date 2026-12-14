@@ -22,17 +22,26 @@ public final class FabricConfig {
         settings.baseY = 192;
         settings.cellSizeXZ = 4;
         settings.cellSizeY = 4;
-        settings.layers = 51;
-        settings.cloudDistance = 1536f;
+        settings.layers = 60;
+        settings.cloudDistance = 2200f;
         settings.alpha = 1f;
         try {
             if (Files.exists(file)) {
                 CloudSettings loaded = GSON.fromJson(Files.readString(file), CloudSettings.class);
                 if (loaded != null) {
-                    if (loaded.cellSizeXZ == 2 && loaded.cellSizeY == 2 && loaded.layers == 140) {
+                    boolean migrated = false;
+                    if ((loaded.cellSizeXZ == 2 && loaded.cellSizeY == 2 && loaded.layers == 140)
+                            || (loaded.cellSizeXZ == 4 && loaded.cellSizeY == 4 && loaded.layers == 51)) {
                         loaded.cellSizeXZ = 4;
                         loaded.cellSizeY = 4;
-                        loaded.layers = 51;
+                        loaded.layers = 60;
+                        migrated = true;
+                    }
+                    if (Math.abs(loaded.cloudDistance - 1536f) < 1f) {
+                        loaded.cloudDistance = 2200f;
+                        migrated = true;
+                    }
+                    if (migrated) {
                         Files.writeString(file, GSON.toJson(loaded));
                     }
                     settings = loaded;

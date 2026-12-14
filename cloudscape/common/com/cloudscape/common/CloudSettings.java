@@ -9,19 +9,19 @@ public class CloudSettings {
     /** World height of the bottom cloud layer. */
     public int baseY = 192;
     /** Horizontal size of one cloud voxel, in blocks. */
-    public int cellSizeXZ = 16;
+    public int cellSizeXZ = 4;
     /** Vertical size of one cloud voxel, in blocks. */
-    public int cellSizeY = 8;
-    /** Maximum stack height of a cloud column, in voxels. */
-    public int layers = 5;
+    public int cellSizeY = 4;
+    /** Maximum stack height of a cloud column, in voxels (60 * 4 = 240 blocks). */
+    public int layers = 60;
     /** Coverage: fraction of sky the noise field turns into clouds (higher = fewer clouds). */
     public float density = 0.55f;
-    /** Render radius in blocks; clouds continue to the horizon and fade into haze. */
-    public float cloudDistance = 1536f;
+    /** Render radius in blocks; fog blends clouds to sky from 700 to 2200 blocks. */
+    public float cloudDistance = 2200f;
     /** Drift speed in blocks per second. */
     public float windSpeed = 3.0f;
     /** Base opacity of cloud faces. */
-    public float alpha = 0.78f;
+    public float alpha = 1.00f;
     /** How much rain/storms darken the clouds (0..1). */
     public float rainDarkening = 0.5f;
     /** Brightness multiplier for the blue-ish night tint. */

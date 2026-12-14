@@ -3,18 +3,18 @@ package com.cloudscape.common;
 import java.util.Arrays;
 
 /**
- * Turns the cloud density field into exposed quads. The legacy builder keeps
- * its 2D column model; the 26.x builder places separate cloud clusters on a
- * world-space jittered grid, builds each cluster from 8-20 overlapping
- * ellipsoids (large near the flat base, smaller stacked on top and sides) plus
- * tiny detached puffs with ~25% 3D noise radius distortion, computes 3-level
- * neighbour-count ambient occlusion, and greedily merges coplanar faces per
- * direction and AO level.
+ * Exact Java port of cloud_reference.py for volumetric cloud shape and lighting.
+ * <p>
+ * Constants: cell=4, grid=320, baseY=192, height=240 blocks (NY=60), SEED=1234.
+ * Sampling runs in world coordinates with clusters gathered from neighbouring
+ * grid squares so nothing is clipped at region borders. Only exposed faces are
+ * emitted and meshed off-thread; beyond 600 blocks LOD switches to 8-block cells.
  */
 public final class CloudMesher {
     public static final int REGION_CELLS = 8;
     public static final int VOLUME_REGION_CELLS = 32;
-    public static final float MAX_CLOUD_HEIGHT = 150f;
+    public static final float MAX_CLOUD_HEIGHT = 240f;
+    public static final int DEFAULT_SEED = 1234;
 
     /** Face direction indices: 0=+Y, 1=-Y, 2=+X, 3=-X, 4=+Z, 5=-Z. */
     public static final int FACE_TOP = 0;
@@ -24,77 +24,64 @@ public final class CloudMesher {
     public static final int FACE_SOUTH = 4;
     public static final int FACE_NORTH = 5;
     public static final int FACE_COUNT = 6;
-    /** Neighbour-count ambient occlusion tiers: 0=open, 1=crease, 2=crevice. */
-    public static final int AO_LEVELS = 3;
-    public static final int SHADE_LUT_SIZE = FACE_COUNT * AO_LEVELS;
 
-    /** Edge puff opacity (~70%) and main cloud core opacity (100%). */
+    /** All cloud faces in cloud_reference.py render solid at 100% opacity. */
     public static final float CORE_OPACITY = 1.00f;
     public static final float EDGE_OPACITY = 0.70f;
 
-    /** Legacy directional face shade tags kept for reference compatibility. */
-    public static final float SHADE_TOP = 1.00f;
-    public static final float SHADE_EAST = 0.855f;
-    public static final float SHADE_WEST = 0.845f;
-    public static final float SHADE_SOUTH = 0.755f;
-    public static final float SHADE_NORTH = 0.745f;
-    public static final float SHADE_BOTTOM = 0.65f;
-
-    /** World-space spacing of the jittered cloud-cluster grid (in blocks). */
-    private static final float CLUSTER_GRID = 290f;
-    /**
-     * Strict upper bound on how far any ellipsoid or detached puff (including +30%
-     * noise margin) can extend from its cluster center, ensuring no ellipsoid is
-     * ever clipped at a region border.
-     */
-    private static final float MAX_CLUSTER_REACH = 185f;
-    /** Maximum radius multiplier from 3D bump noise (max ~1.36, padded to 1.38). */
-    private static final float MAX_NOISE_SCALE = 1.38f;
-    private static final float MAX_NOISE_SCALE_SQ = MAX_NOISE_SCALE * MAX_NOISE_SCALE;
-    /** Squared normalized radius guaranteed inside any ellipsoid even at minimum noise shrink. */
-    private static final float MIN_NOISE_SCALE_SQ = 0.40f;
+    /** Exact grid & sun constants from cloud_reference.py. */
+    private static final float CELL_SIZE = 4f;
+    private static final float CLUSTER_GRID = 320f;
+    /** Worst-case reach from grid-cell min corner (0.8*320 + 270) so nothing clips at borders. */
+    private static final float CLUSTER_GATHER_PAD = 530f;
+    private static final float MAX_CLUSTER_REACH = 270f;
+    /** Bounding envelope for fbm-perturbed ellipsoid d < 1 + 0.8*(w - 0.5) <= 1.4. */
+    private static final float MAX_ENVELOPE = 1.4f;
+    private static final float MAX_ENVELOPE_SQ = MAX_ENVELOPE * MAX_ENVELOPE;
+    private static final float MIN_ENVELOPE_SQ = 0.3599f;
+    /** 8 sun march steps of 2 cells (8 blocks) = 64 blocks reach. */
+    private static final float SUN_STEP_BLOCKS = 8f;
+    private static final int SUN_STEPS = 8;
+    private static final float SUN_MARCH_REACH = SUN_STEP_BLOCKS * SUN_STEPS;
+    private static final float AO_OFFSET_BLOCKS = 8f;
     /** Tiny tangent overlap on merged quads to prevent sub-pixel T-junction cracks. */
     private static final float EDGE_EPS = 0.002f;
+    /** Tight light tolerance when greedily merging adjacent coplanar faces. */
+    private static final float MERGE_LIGHT_TOL = 0.008f;
 
-    /** 6-step sun raymarch distances (in blocks) and step integration weights. */
-    private static final float[] RAY_DIST = {5f, 11f, 19f, 29f, 42f, 58f};
-    private static final float[] RAY_WEIGHT = {0.28f, 0.34f, 0.42f, 0.50f, 0.58f, 0.66f};
-    private static final float SUN_MARCH_REACH = 60f;
-    private static final float SUN_EXTINCTION_K = 0.85f;
-    /** Max bilinear deviation allowed when merging adjacent coplanar quads. */
-    private static final float MERGE_LIGHT_TOL = 0.020f;
-
-    private final Noise2D noise = new Noise2D(0x5CA1E5L);
-    private long volumeSeed = 0x5CA1E5L;
+    private final Noise2D noise = new Noise2D(DEFAULT_SEED);
+    private int volumeSeed = DEFAULT_SEED;
 
     /** Reusable per-mesher primitive buffers for ellipsoids overlapping the current tile. */
-    private float[] ellEx = new float[256];
-    private float[] ellEy = new float[256];
-    private float[] ellEz = new float[256];
-    private float[] ellRx = new float[256];
-    private float[] ellRy = new float[256];
-    private float[] ellRz = new float[256];
-    private float[] ellInvRx = new float[256];
-    private float[] ellInvRy = new float[256];
-    private float[] ellInvRz = new float[256];
-    private boolean[] ellIsPuff = new boolean[256];
+    private float[] ellEx = new float[512];
+    private float[] ellEy = new float[512];
+    private float[] ellEz = new float[512];
+    private float[] ellA = new float[512];
+    private float[] ellB = new float[512];
+    private float[] ellInvA = new float[512];
+    private float[] ellInvB = new float[512];
+    private float[] ellClusterH = new float[512];
     private int ellCount;
-    private int[] colElls = new int[64];
+    private int[] colElls = new int[128];
     private int colEllCount;
 
-    /** Transient local lump shading value produced by {@link #evaluatePoint}. */
-    private float lastLumpShade;
+    /** Per-point owning cluster height produced by {@link #evaluateColumnPoint}. */
+    private float lastClusterH = 140f;
 
-    /** Reusable thread-local buffers for volumetric occupancy, per-lump shading, and slice AO. */
+    /** Reusable thread-local buffers for volumetric occupancy, cluster H, lighting, and slice AO. */
     private byte[] occBuf = new byte[0];
-    private float[] lumpShadeBuf = new float[0];
+    private float[] clusterHBuf = new float[0];
     private float[] rawLightBuf = new float[0];
     private byte[] sliceMaskBuf = new byte[0];
-    private float[] sliceCornersBuf = new float[0];
+    private float[] sliceLightBuf = new float[0];
 
     public void setSeed(long seed) {
         noise.setSeed(seed);
-        volumeSeed = seed;
+        if (seed == DEFAULT_SEED) {
+            volumeSeed = DEFAULT_SEED;
+        } else {
+            volumeSeed = (int) (seed ^ (seed >>> 32));
+        }
     }
 
     private int hRaw(int px, int pz, CloudSettings s) {
@@ -107,7 +94,6 @@ public final class CloudMesher {
         return 1 + (int) Math.min(max - 1f, t * (max - 1f));
     }
 
-    /** Smoothed column height: rises at most one voxel above the lowest raw neighbor. */
     private int hSmooth(int px, int pz, CloudSettings s) {
         int h = hRaw(px, pz, s);
         if (h == 0) {
@@ -119,14 +105,9 @@ public final class CloudMesher {
         return Math.min(h, m + 1);
     }
 
-    /**
-     * Builds one legacy 2D-column region. (rx, rz) are region coordinates in pattern
-     * space; (offX, offZ) are the integer wind offset in cells. Coordinates are
-     * region-local blocks with the origin at the region's min corner.
-     */
     public float[] buildRegion(int rx, int rz, int offX, int offZ, CloudSettings s) {
         int n = REGION_CELLS;
-        int w = n + 2; // one-cell ring so border cells see their neighbors
+        int w = n + 2;
         int[] col = new int[w * w];
         for (int z = -1; z <= n; z++) {
             for (int x = -1; x <= n; x++) {
@@ -152,11 +133,11 @@ public final class CloudMesher {
 
                 for (int ly = 0; ly < h; ly++) {
                     float y0 = base + ly * cy, y1 = y0 + cy;
-                    if (ly + 1 >= h) { // top
+                    if (ly + 1 >= h) {
                         quads = pushLegacy(out, quads,
                                 x0, y1, z0, x1, y1, z0, x1, y1, z1, x0, y1, z1, 1.00f);
                     }
-                    if (ly == 0) { // bottom, never covered
+                    if (ly == 0) {
                         quads = pushLegacy(out, quads,
                                 x0, y0, z0, x0, y0, z1, x1, y0, z1, x1, y0, z0, 0.65f);
                     }
@@ -183,26 +164,25 @@ public final class CloudMesher {
     }
 
     public float[] buildVolumeRegion(int rx, int rz, int offX, int offZ, CloudSettings s) {
-        return buildVolumeRegion(rx, rz, offX, offZ, s, 1, 0f, 1f, 0.08f);
+        return buildVolumeRegion(rx, rz, offX, offZ, s, 1, 0.35f, 0.85f, 0.40f);
     }
 
     public float[] buildVolumeRegion(int rx, int rz, int offX, int offZ, CloudSettings s, int lodStep) {
-        return buildVolumeRegion(rx, rz, offX, offZ, s, lodStep, 0f, 1f, 0.08f);
+        return buildVolumeRegion(rx, rz, offX, offZ, s, lodStep, 0.35f, 0.85f, 0.40f);
     }
 
     /**
-     * Builds one 3D volumetric cloud tile at the given LOD step (1, 2, or 4)
-     * with wide overlapping cloud clusters (150-300 blocks wide, 50-120 tall),
-     * 3-6 rounded domes per cloud, per-lump directional lighting, and edge AO.
+     * Builds one 3D volumetric cloud tile at the given LOD step (1 = 4-block, 2 = 8-block)
+     * matching cloud_reference.py shape and lighting across seamless region borders.
      */
     public float[] buildVolumeRegion(int rx, int rz, int offX, int offZ, CloudSettings s,
                                      int lodStep, float sunX, float sunY, float sunZ) {
-        int step = lodStep <= 1 ? 1 : (lodStep <= 2 ? 2 : 4);
+        int step = lodStep <= 1 ? 1 : 2;
         int baseXZ = Math.max(1, s.cellSizeXZ);
         int baseYStep = Math.max(1, s.cellSizeY);
         int n = Math.max(1, VOLUME_REGION_CELLS / step);
-        // 1-voxel halo around tile guarantees seamless face culling and corner AO across tile borders.
-        int pad = 1;
+        // 2-cell halo guarantees all 8 diagonal AO samples (±8 blocks) and border face culling stay inside occBuf.
+        int pad = 2;
         int w = n + pad * 2;
         float cs = baseXZ * (float) step;
         float cy = baseYStep * (float) step;
@@ -214,17 +194,17 @@ public final class CloudMesher {
 
         float sunLen = (float) Math.sqrt(sunX * sunX + sunY * sunY + sunZ * sunZ);
         if (sunLen < 1e-4f) {
-            sunX = 0f;
-            sunY = 1f;
-            sunZ = 0.08f;
-            sunLen = (float) Math.sqrt(sunY * sunY + sunZ * sunZ);
+            sunX = 0.35f;
+            sunY = 0.85f;
+            sunZ = 0.40f;
+            sunLen = (float) Math.sqrt(sunX * sunX + sunY * sunY + sunZ * sunZ);
         }
         float sx = sunX / sunLen;
         float sy = sunY / sunLen;
         float sz = sunZ / sunLen;
 
         gatherEllipsoids(originX - pad * cs, originX + (n + pad) * cs,
-                originZ - pad * cs, originZ + (n + pad) * cs, baseY, step);
+                originZ - pad * cs, originZ + (n + pad) * cs, baseY);
         if (ellCount == 0) {
             return EMPTY;
         }
@@ -232,7 +212,7 @@ public final class CloudMesher {
         int occSize = w * w * layers;
         if (occBuf.length < occSize) {
             occBuf = new byte[occSize];
-            lumpShadeBuf = new float[occSize];
+            clusterHBuf = new float[occSize];
             rawLightBuf = new float[occSize];
         } else {
             Arrays.fill(occBuf, 0, occSize, (byte) 0);
@@ -247,33 +227,43 @@ public final class CloudMesher {
                 int gx = x + pad;
 
                 colEllCount = 0;
+                float minY = Float.MAX_VALUE;
                 float maxY = -Float.MAX_VALUE;
                 for (int i = 0; i < ellCount; i++) {
-                    float dx = (worldX - ellEx[i]) * ellInvRx[i];
-                    float dz = (worldZ - ellEz[i]) * ellInvRz[i];
-                    if (dx * dx + dz * dz <= MAX_NOISE_SCALE_SQ) {
+                    float dx = (worldX - ellEx[i]) * ellInvA[i];
+                    float dz = (worldZ - ellEz[i]) * ellInvA[i];
+                    if (dx * dx + dz * dz < MAX_ENVELOPE_SQ) {
                         if (colEllCount == colElls.length) {
                             colElls = Arrays.copyOf(colElls, colElls.length * 2);
                         }
                         colElls[colEllCount++] = i;
-                        float top = ellEy[i] + ellRy[i] * MAX_NOISE_SCALE;
-                        if (top > maxY) {
-                            maxY = top;
-                        }
+                        float bot = ellEy[i] - ellB[i] * MAX_ENVELOPE;
+                        float top = ellEy[i] + ellB[i] * MAX_ENVELOPE;
+                        if (bot < minY) minY = bot;
+                        if (top > maxY) maxY = top;
                     }
                 }
                 if (colEllCount == 0 || maxY < baseY) {
                     continue;
                 }
 
+                double lift = 14.0 * vnoise(worldX / 40.0, 0.0, worldZ / 40.0);
+                double floorY = baseY + lift;
+                float colMinY = Math.max((float) floorY, minY);
+                if (maxY < colMinY) {
+                    continue;
+                }
+                int startLayer = Math.max(0, (int) Math.floor((colMinY - baseY) / cy));
                 int topLayer = Math.min(layers, (int) Math.ceil((maxY - baseY) / cy));
-                for (int y = 0; y < topLayer; y++) {
+                for (int y = startLayer; y < topLayer; y++) {
                     float worldY = baseY + (y + 0.5f) * cy;
-                    byte kind = evaluateColumnPoint(worldX, worldY, worldZ, baseY, sx, sy, sz);
-                    if (kind != 0) {
+                    if (worldY - baseY < lift) {
+                        continue;
+                    }
+                    if (evaluateColumnPoint(worldX, worldY, worldZ)) {
                         int idx = index(gx, y, gz, w);
-                        occBuf[idx] = kind;
-                        lumpShadeBuf[idx] = lastLumpShade;
+                        occBuf[idx] = 1;
+                        clusterHBuf[idx] = lastClusterH;
                         if (x >= 0 && x < n && z >= 0 && z < n) {
                             anyOccupied = true;
                         }
@@ -286,13 +276,14 @@ public final class CloudMesher {
             return EMPTY;
         }
 
-        // Gather sun-side occluders so cluster shadows cross tile borders seamlessly.
+        // Gather sun-side occluders so thick raymarch crosses tile borders seamlessly.
         float rayMinX = originX - pad * cs + Math.min(0f, sx * SUN_MARCH_REACH);
         float rayMaxX = originX + (n + pad) * cs + Math.max(0f, sx * SUN_MARCH_REACH);
         float rayMinZ = originZ - pad * cs + Math.min(0f, sz * SUN_MARCH_REACH);
         float rayMaxZ = originZ + (n + pad) * cs + Math.max(0f, sz * SUN_MARCH_REACH);
-        gatherEllipsoids(rayMinX, rayMaxX, rayMinZ, rayMaxZ, baseY, step);
+        gatherEllipsoids(rayMinX, rayMaxX, rayMinZ, rayMaxZ, baseY);
 
+        int aoStepCells = Math.max(1, Math.round(AO_OFFSET_BLOCKS / cs));
         int faceCount = 0;
         for (int y = 0; y < layers; y++) {
             float worldY = baseY + (y + 0.5f) * cy;
@@ -311,9 +302,35 @@ public final class CloudMesher {
                     }
                     faceCount += ef;
                     float worldX = originX + (x + 0.5f) * cs;
-                    float sunLight = marchSunTransmittance(worldX, worldY, worldZ, sx, sy, sz, baseY);
-                    float lump = lumpShadeBuf[idx];
-                    rawLightBuf[idx] = clamp01(0.10f + 0.48f * sunLight * (0.38f + 0.62f * lump) + 0.44f * lump);
+
+                    // 1. thick = filled samples at cell + sun * 2k cells (8k blocks), k = 1..8
+                    float thick = marchSunTransmittance(
+                            worldX, worldY, worldZ, sx, sy, sz,
+                            originX, originZ, baseY, cs, cy, n, pad, w, layers);
+
+                    // 2. ao = filled fraction of the 8 diagonal samples 2 base cells (8 blocks) away
+                    int aoHits = 0;
+                    for (int az = -aoStepCells; az <= aoStepCells; az += aoStepCells * 2) {
+                        int szIdx = gz + az;
+                        for (int ay = -aoStepCells; ay <= aoStepCells; ay += aoStepCells * 2) {
+                            int syIdx = y + ay;
+                            if (syIdx < 0 || syIdx >= layers) continue;
+                            for (int ax = -aoStepCells; ax <= aoStepCells; ax += aoStepCells * 2) {
+                                int sxIdx = gx + ax;
+                                if (occBuf[index(sxIdx, syIdx, szIdx, w)] != 0) {
+                                    aoHits++;
+                                }
+                            }
+                        }
+                    }
+                    float ao = aoHits / 8.0f;
+
+                    // 3. hn = clamp((cell.y * 4) / H, 0, 1)
+                    float hn = clamp01((worldY - baseY - 0.5f * cy) / clusterHBuf[idx]);
+
+                    // 4. lit = clamp(0.55*exp(-0.30*thick) + 0.30*hn + 0.30*(1-ao), 0, 1)
+                    float sunlit = (float) Math.exp(-0.30 * thick);
+                    rawLightBuf[idx] = clamp01(0.55f * sunlit + 0.30f * hn + 0.30f * (1f - ao));
                 }
             }
         }
@@ -329,60 +346,45 @@ public final class CloudMesher {
     }
 
     /**
-     * Marches 6 steps toward the sun through continuous ellipsoid density to cast
-     * soft macro shadows across overlapping cloud lobes.
+     * Counts filled samples at cell + sun * 2k cells (8k blocks) for k = 1..8,
+     * reading the local padded tile grid in O(1) when in-bounds and evaluating exact
+     * world-space cloud cells when crossing a tile border.
      */
     private float marchSunTransmittance(float wx, float wy, float wz,
-                                        float sx, float sy, float sz, float baseY) {
-        float filled = 0f;
-        for (int s = 0; s < RAY_DIST.length; s++) {
-            float d = RAY_DIST[s];
+                                        float sx, float sy, float sz,
+                                        float originX, float originZ, float baseY,
+                                        float cs, float cy, int n, int pad, int w, int layers) {
+        float thick = 0f;
+        for (int k = 1; k <= SUN_STEPS; k++) {
+            float d = SUN_STEP_BLOCKS * k;
             float px = wx + sx * d;
             float py = wy + sy * d;
             float pz = wz + sz * d;
-            if (py < baseY) {
+            if (py < baseY || py >= baseY + MAX_CLOUD_HEIGHT) {
                 continue;
             }
-            float minD2 = 100f;
-            for (int i = 0; i < ellCount; i++) {
-                float dx = (px - ellEx[i]) * ellInvRx[i];
-                float dy = (py - ellEy[i]) * ellInvRy[i];
-                float dz = (pz - ellEz[i]) * ellInvRz[i];
-                float d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < minD2) {
-                    minD2 = d2;
+            int lx = floor((px - originX) / cs);
+            int ly = floor((py - baseY) / cy);
+            int lz = floor((pz - originZ) / cs);
+            if (lx >= -pad && lx < n + pad && lz >= -pad && lz < n + pad && ly >= 0 && ly < layers) {
+                if (occBuf[index(lx + pad, ly, lz + pad, w)] != 0) {
+                    thick += 1.0f;
+                }
+            } else {
+                float qx = (floor(px / CELL_SIZE) + 0.5f) * CELL_SIZE;
+                float qy = baseY + (floor((py - baseY) / CELL_SIZE) + 0.5f) * CELL_SIZE;
+                float qz = (floor(pz / CELL_SIZE) + 0.5f) * CELL_SIZE;
+                if (isPointInsideEllipsoids(qx, qy, qz, baseY)) {
+                    thick += 1.0f;
                 }
             }
-            if (minD2 < 1.35f) {
-                float rho = smoothstep(1.16f, 0.48f, (float) Math.sqrt(minD2));
-                filled += rho * RAY_WEIGHT[s];
-            }
         }
-        return (float) Math.exp(-SUN_EXTINCTION_K * filled);
+        return thick;
     }
 
     /**
-     * Computes crisp Minecraft-style 4-corner Ambient Occlusion for a face corner where
-     * cauliflower lumps meet (without blurring lights across unrelated neighbors).
-     */
-    private static float faceCornerAO(byte[] occupied, int ax, int ay, int az,
-                                      int u1x, int u1y, int u1z,
-                                      int u2x, int u2y, int u2z,
-                                      int w, int layers) {
-        boolean s1 = isOccupied(occupied, ax + u1x, ay + u1y, az + u1z, w, layers);
-        boolean s2 = isOccupied(occupied, ax + u2x, ay + u2y, az + u2z, w, layers);
-        if (s1 && s2) {
-            return 0.58f;
-        }
-        boolean diag = isOccupied(occupied, ax + u1x + u2x, ay + u1y + u2y, az + u1z + u2z, w, layers);
-        int occ = (s1 ? 1 : 0) + (s2 ? 1 : 0) + (diag ? 1 : 0);
-        return 1.0f - occ * 0.14f;
-    }
-
-    /**
-     * Emits exposed faces with per-voxel lump light + crisp crevice corner AO,
-     * keeping main cauliflower bumps 100% opaque core while small detached puffs
-     * render at ~70% opacity, and greedily merges compatible coplanar runs.
+     * Emits exposed faces (bottom faces multiplied by 0.75) and greedily merges
+     * adjacent coplanar faces with matching light within MERGE_LIGHT_TOL.
      */
     private int emitGreedyVolumeFaces(byte[] occupied, float[] voxelLight,
                                       int n, int pad, int w, int layers,
@@ -393,15 +395,16 @@ public final class CloudMesher {
         int sliceCells = Math.max(n * n, n * layers);
         if (sliceMaskBuf.length < sliceCells) {
             sliceMaskBuf = new byte[sliceCells];
-            sliceCornersBuf = new float[sliceCells * 4];
+            sliceLightBuf = new float[sliceCells];
         }
         byte[] mask = sliceMaskBuf;
-        float[] corners = sliceCornersBuf;
+        float[] lights = sliceLightBuf;
 
-        // +Y (top, face 0) and -Y (bottom, face 1)
+        // +Y (top, face 0) and -Y (bottom, face 1 -> lit *= 0.75)
         for (int dir = 0; dir < 2; dir++) {
             int dy = dir == 0 ? 1 : -1;
             int faceIdx = dir == 0 ? FACE_TOP : FACE_BOTTOM;
+            float faceMul = dir == 0 ? 1.0f : 0.75f;
             for (int y = 0; y < layers; y++) {
                 boolean any = false;
                 int ny = y + dy;
@@ -412,16 +415,10 @@ public final class CloudMesher {
                     for (int x = 0; x < n; x++) {
                         int gx = x + pad;
                         int vIdx = index(gx, y, gz, w);
-                        byte kind = occupied[vIdx];
                         int cell = row + x;
-                        if (kind != 0 && !isOccupied(occupied, gx, ny, gz, w, layers)) {
-                            mask[cell] = (byte) (kind == 1 ? 2 : 1);
-                            float l = voxelLight[vIdx];
-                            int cBase = cell * 4;
-                            corners[cBase]     = clamp01(l * faceCornerAO(occupied, gx, ny, gz, -1, 0, 0, 0, 0, -1, w, layers));
-                            corners[cBase + 1] = clamp01(l * faceCornerAO(occupied, gx, ny, gz,  1, 0, 0, 0, 0, -1, w, layers));
-                            corners[cBase + 2] = clamp01(l * faceCornerAO(occupied, gx, ny, gz,  1, 0, 0, 0, 0,  1, w, layers));
-                            corners[cBase + 3] = clamp01(l * faceCornerAO(occupied, gx, ny, gz, -1, 0, 0, 0, 0,  1, w, layers));
+                        if (occupied[vIdx] != 0 && !isOccupied(occupied, gx, ny, gz, w, layers)) {
+                            mask[cell] = 1;
+                            lights[cell] = voxelLight[vIdx] * faceMul;
                             any = true;
                         } else {
                             mask[cell] = 0;
@@ -435,13 +432,13 @@ public final class CloudMesher {
                 for (int z = 0; z < n; z++) {
                     for (int x = 0; x < n; x++) {
                         int startCell = z * n + x;
-                        byte val = mask[startCell];
-                        if (val == 0) {
+                        if (mask[startCell] == 0) {
                             continue;
                         }
+                        float refLit = lights[startCell];
                         int rw = 1;
-                        while (x + rw < n && rw < maxSpanXZ && mask[z * n + x + rw] == val
-                                && canMergeSlice(corners, n, x, z, rw + 1, 1)) {
+                        while (x + rw < n && rw < maxSpanXZ && mask[z * n + x + rw] != 0
+                                && Math.abs(lights[z * n + x + rw] - refLit) <= MERGE_LIGHT_TOL) {
                             rw++;
                         }
                         int rh = 1;
@@ -449,12 +446,10 @@ public final class CloudMesher {
                         while (z + rh < n && rh < maxSpanXZ) {
                             int rRow = (z + rh) * n;
                             for (int kx = 0; kx < rw; kx++) {
-                                if (mask[rRow + x + kx] != val) {
+                                int c = rRow + x + kx;
+                                if (mask[c] == 0 || Math.abs(lights[c] - refLit) > MERGE_LIGHT_TOL) {
                                     break growZ;
                                 }
-                            }
-                            if (!canMergeSlice(corners, n, x, z, rw, rh + 1)) {
-                                break growZ;
                             }
                             rh++;
                         }
@@ -468,21 +463,16 @@ public final class CloudMesher {
                         float x1 = (x + rw) * cs + EDGE_EPS;
                         float z0 = z * cs - EDGE_EPS;
                         float z1 = (z + rh) * cs + EDGE_EPS;
-                        float opacity = val == 2 ? EDGE_OPACITY : CORE_OPACITY;
-                        float l00 = corners[(z * n + x) * 4];
-                        float l10 = corners[(z * n + x + rw - 1) * 4 + 1];
-                        float l11 = corners[((z + rh - 1) * n + x + rw - 1) * 4 + 2];
-                        float l01 = corners[((z + rh - 1) * n + x) * 4 + 3];
                         if (dir == 0) {
                             quads = pushVolume(out, quads,
                                     x0, planeY, z0, x1, planeY, z0,
                                     x1, planeY, z1, x0, planeY, z1,
-                                    faceIdx, opacity, l00, l10, l11, l01);
+                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
                         } else {
                             quads = pushVolume(out, quads,
                                     x0, planeY, z0, x0, planeY, z1,
                                     x1, planeY, z1, x1, planeY, z0,
-                                    faceIdx, opacity, l00, l01, l11, l10);
+                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
                         }
                     }
                 }
@@ -503,16 +493,10 @@ public final class CloudMesher {
                     for (int z = 0; z < n; z++) {
                         int gz = z + pad;
                         int vIdx = index(gx, y, gz, w);
-                        byte kind = occupied[vIdx];
                         int cell = row + z;
-                        if (kind != 0 && !isOccupied(occupied, nx, y, gz, w, layers)) {
-                            mask[cell] = (byte) (kind == 1 ? 2 : 1);
-                            float l = voxelLight[vIdx];
-                            int cBase = cell * 4;
-                            corners[cBase]     = clamp01(l * faceCornerAO(occupied, nx, y, gz, 0, 0, -1, 0, -1, 0, w, layers));
-                            corners[cBase + 1] = clamp01(l * faceCornerAO(occupied, nx, y, gz, 0, 0,  1, 0, -1, 0, w, layers));
-                            corners[cBase + 2] = clamp01(l * faceCornerAO(occupied, nx, y, gz, 0, 0,  1, 0,  1, 0, w, layers));
-                            corners[cBase + 3] = clamp01(l * faceCornerAO(occupied, nx, y, gz, 0, 0, -1, 0,  1, 0, w, layers));
+                        if (occupied[vIdx] != 0 && !isOccupied(occupied, nx, y, gz, w, layers)) {
+                            mask[cell] = 1;
+                            lights[cell] = voxelLight[vIdx];
                             any = true;
                         } else {
                             mask[cell] = 0;
@@ -525,13 +509,14 @@ public final class CloudMesher {
                 float planeX = cxPlane * cs;
                 for (int y = 0; y < layers; y++) {
                     for (int z = 0; z < n; z++) {
-                        byte val = mask[y * n + z];
-                        if (val == 0) {
+                        int startCell = y * n + z;
+                        if (mask[startCell] == 0) {
                             continue;
                         }
+                        float refLit = lights[startCell];
                         int rw = 1;
-                        while (z + rw < n && rw < maxSpanXZ && mask[y * n + z + rw] == val
-                                && canMergeSlice(corners, n, z, y, rw + 1, 1)) {
+                        while (z + rw < n && rw < maxSpanXZ && mask[y * n + z + rw] != 0
+                                && Math.abs(lights[y * n + z + rw] - refLit) <= MERGE_LIGHT_TOL) {
                             rw++;
                         }
                         int rh = 1;
@@ -539,12 +524,10 @@ public final class CloudMesher {
                         while (y + rh < layers && rh < maxSpanY) {
                             int rRow = (y + rh) * n;
                             for (int kz = 0; kz < rw; kz++) {
-                                if (mask[rRow + z + kz] != val) {
+                                int c = rRow + z + kz;
+                                if (mask[c] == 0 || Math.abs(lights[c] - refLit) > MERGE_LIGHT_TOL) {
                                     break growY;
                                 }
-                            }
-                            if (!canMergeSlice(corners, n, z, y, rw, rh + 1)) {
-                                break growY;
                             }
                             rh++;
                         }
@@ -558,21 +541,16 @@ public final class CloudMesher {
                         float z1 = (z + rw) * cs + EDGE_EPS;
                         float y0 = baseY + y * cy - EDGE_EPS;
                         float y1 = baseY + (y + rh) * cy + EDGE_EPS;
-                        float opacity = val == 2 ? EDGE_OPACITY : CORE_OPACITY;
-                        float l00 = corners[(y * n + z) * 4];
-                        float l10 = corners[(y * n + z + rw - 1) * 4 + 1];
-                        float l11 = corners[((y + rh - 1) * n + z + rw - 1) * 4 + 2];
-                        float l01 = corners[((y + rh - 1) * n + z) * 4 + 3];
                         if (dir == 0) {
                             quads = pushVolume(out, quads,
                                     planeX, y0, z0, planeX, y0, z1,
                                     planeX, y1, z1, planeX, y1, z0,
-                                    faceIdx, opacity, l00, l10, l11, l01);
+                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
                         } else {
                             quads = pushVolume(out, quads,
                                     planeX, y0, z0, planeX, y1, z0,
                                     planeX, y1, z1, planeX, y0, z1,
-                                    faceIdx, opacity, l00, l01, l11, l10);
+                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
                         }
                     }
                 }
@@ -593,16 +571,10 @@ public final class CloudMesher {
                     for (int x = 0; x < n; x++) {
                         int gx = x + pad;
                         int vIdx = index(gx, y, gz, w);
-                        byte kind = occupied[vIdx];
                         int cell = row + x;
-                        if (kind != 0 && !isOccupied(occupied, gx, y, nz, w, layers)) {
-                            mask[cell] = (byte) (kind == 1 ? 2 : 1);
-                            float l = voxelLight[vIdx];
-                            int cBase = cell * 4;
-                            corners[cBase]     = clamp01(l * faceCornerAO(occupied, gx, y, nz, -1, 0, 0, 0, -1, 0, w, layers));
-                            corners[cBase + 1] = clamp01(l * faceCornerAO(occupied, gx, y, nz,  1, 0, 0, 0, -1, 0, w, layers));
-                            corners[cBase + 2] = clamp01(l * faceCornerAO(occupied, gx, y, nz,  1, 0, 0, 0,  1, 0, w, layers));
-                            corners[cBase + 3] = clamp01(l * faceCornerAO(occupied, gx, y, nz, -1, 0, 0, 0,  1, 0, w, layers));
+                        if (occupied[vIdx] != 0 && !isOccupied(occupied, gx, y, nz, w, layers)) {
+                            mask[cell] = 1;
+                            lights[cell] = voxelLight[vIdx];
                             any = true;
                         } else {
                             mask[cell] = 0;
@@ -615,13 +587,14 @@ public final class CloudMesher {
                 float planeZ = czPlane * cs;
                 for (int y = 0; y < layers; y++) {
                     for (int x = 0; x < n; x++) {
-                        byte val = mask[y * n + x];
-                        if (val == 0) {
+                        int startCell = y * n + x;
+                        if (mask[startCell] == 0) {
                             continue;
                         }
+                        float refLit = lights[startCell];
                         int rw = 1;
-                        while (x + rw < n && rw < maxSpanXZ && mask[y * n + x + rw] == val
-                                && canMergeSlice(corners, n, x, y, rw + 1, 1)) {
+                        while (x + rw < n && rw < maxSpanXZ && mask[y * n + x + rw] != 0
+                                && Math.abs(lights[y * n + x + rw] - refLit) <= MERGE_LIGHT_TOL) {
                             rw++;
                         }
                         int rh = 1;
@@ -629,12 +602,10 @@ public final class CloudMesher {
                         while (y + rh < layers && rh < maxSpanY) {
                             int rRow = (y + rh) * n;
                             for (int kx = 0; kx < rw; kx++) {
-                                if (mask[rRow + x + kx] != val) {
+                                int c = rRow + x + kx;
+                                if (mask[c] == 0 || Math.abs(lights[c] - refLit) > MERGE_LIGHT_TOL) {
                                     break growY;
                                 }
-                            }
-                            if (!canMergeSlice(corners, n, x, y, rw, rh + 1)) {
-                                break growY;
                             }
                             rh++;
                         }
@@ -648,21 +619,16 @@ public final class CloudMesher {
                         float x1 = (x + rw) * cs + EDGE_EPS;
                         float y0 = baseY + y * cy - EDGE_EPS;
                         float y1 = baseY + (y + rh) * cy + EDGE_EPS;
-                        float opacity = val == 2 ? EDGE_OPACITY : CORE_OPACITY;
-                        float l00 = corners[(y * n + x) * 4];
-                        float l10 = corners[(y * n + x + rw - 1) * 4 + 1];
-                        float l11 = corners[((y + rh - 1) * n + x + rw - 1) * 4 + 2];
-                        float l01 = corners[((y + rh - 1) * n + x) * 4 + 3];
                         if (dir == 0) {
                             quads = pushVolume(out, quads,
                                     x0, y0, planeZ, x1, y0, planeZ,
                                     x1, y1, planeZ, x0, y1, planeZ,
-                                    faceIdx, opacity, l00, l10, l11, l01);
+                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
                         } else {
                             quads = pushVolume(out, quads,
                                     x0, y0, planeZ, x0, y1, planeZ,
                                     x1, y1, planeZ, x1, y0, planeZ,
-                                    faceIdx, opacity, l00, l01, l11, l10);
+                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
                         }
                     }
                 }
@@ -672,44 +638,27 @@ public final class CloudMesher {
         return quads;
     }
 
-    private static boolean canMergeSlice(float[] corners, int stride, int u, int v, int rw, int rh) {
-        float c00 = corners[(v * stride + u) * 4];
-        float c10 = corners[(v * stride + u + rw - 1) * 4 + 1];
-        float c11 = corners[((v + rh - 1) * stride + u + rw - 1) * 4 + 2];
-        float c01 = corners[((v + rh - 1) * stride + u) * 4 + 3];
-        for (int dv = 0; dv < rh; dv++) {
-            float tv0 = dv / (float) rh;
-            float tv1 = (dv + 1) / (float) rh;
-            int row = (v + dv) * stride;
-            for (int du = 0; du < rw; du++) {
-                float tu0 = du / (float) rw;
-                float tu1 = (du + 1) / (float) rw;
-                int base = (row + u + du) * 4;
-                if (Math.abs(corners[base]     - bilerp(c00, c10, c11, c01, tu0, tv0)) > MERGE_LIGHT_TOL) return false;
-                if (Math.abs(corners[base + 1] - bilerp(c00, c10, c11, c01, tu1, tv0)) > MERGE_LIGHT_TOL) return false;
-                if (Math.abs(corners[base + 2] - bilerp(c00, c10, c11, c01, tu1, tv1)) > MERGE_LIGHT_TOL) return false;
-                if (Math.abs(corners[base + 3] - bilerp(c00, c10, c11, c01, tu0, tv1)) > MERGE_LIGHT_TOL) return false;
-            }
+    /** Direct world-coordinate fill query matching cloud_reference.py for any point. */
+    public boolean isFilledWorld(float wx, float wy, float wz, float baseY) {
+        if (wy < baseY || wy >= baseY + MAX_CLOUD_HEIGHT) {
+            return false;
         }
-        return true;
+        gatherEllipsoids(wx - CELL_SIZE, wx + CELL_SIZE, wz - CELL_SIZE, wz + CELL_SIZE, baseY);
+        return isPointInsideEllipsoids(wx, wy, wz, baseY);
     }
 
-    private static float bilerp(float c00, float c10, float c11, float c01, float u, float v) {
-        return lerp(lerp(c00, c10, u), lerp(c01, c11, u), v);
-    }
-
-    /** Estimates percentage of sky columns occupied by clouds over a 1536x1536 area. */
+    /** Estimates percentage of sky columns occupied by clouds over a 2560x2560 area (N=640). */
     public float measureSkyCoverPercent(CloudSettings s) {
-        int layers = volumeLayerCount(s);
+        int layers = Math.max(1, (int) Math.ceil(MAX_CLOUD_HEIGHT / (float) Math.max(1, s.cellSizeY)));
         float cy = Math.max(1, s.cellSizeY);
         float baseY = s.baseY;
-        gatherEllipsoids(-768f, 768f, -768f, 768f, baseY, 1);
+        gatherEllipsoids(-1280f, 1280f, -1280f, 1280f, baseY);
 
         int total = 0;
         int covered = 0;
-        for (int gz = -24; gz < 24; gz++) {
+        for (int gz = -40; gz < 40; gz++) {
             float worldZ = (gz + 0.5f) * 32f;
-            for (int gx = -24; gx < 24; gx++) {
+            for (int gx = -40; gx < 40; gx++) {
                 float worldX = (gx + 0.5f) * 32f;
                 total++;
                 for (int y = 0; y < layers; y++) {
@@ -724,209 +673,110 @@ public final class CloudMesher {
         return total == 0 ? 0f : (covered * 100f / total);
     }
 
-    public String debugCrossSection(CloudSettings s) {
-        int layers = volumeLayerCount(s);
-        float cs = Math.max(1, s.cellSizeXZ);
-        float cy = Math.max(1, s.cellSizeY);
-        float baseY = s.baseY;
-        float skyCover = measureSkyCoverPercent(s);
-
-        gatherEllipsoids(-320f, 320f, -320f, 320f, baseY, 1);
-        float centerX = 0f;
-        float centerZ = 0f;
-        float highestEy = -1f;
-        for (int i = 0; i < ellCount; i++) {
-            if (ellEy[i] > highestEy) {
-                highestEy = ellEy[i];
-                centerX = ellEx[i];
-                centerZ = ellEz[i];
-            }
-        }
-
-        StringBuilder section = new StringBuilder();
-        section.append(String.format("3D ellipsoid cloud section (baseY=%d, skyCover=%.1f%%, center=%.0f,%.0f)\n",
-                s.baseY, skyCover, centerX, centerZ));
-        for (int y = layers - 1; y >= 0; y--) {
-            float worldY = baseY + (y + 0.5f) * cy;
-            section.append(String.format("%02d ", y));
-            for (int dx = -28; dx <= 28; dx++) {
-                float worldX = centerX + dx * cs;
-                section.append(isPointInsideEllipsoids(worldX, worldY, centerZ, baseY) ? '#' : ' ');
-            }
-            section.append('\n');
-        }
-        return section.toString();
-    }
-
-    /**
-     * Collects all ellipsoids, ~30% cauliflower sub-lumps (at near LOD), and scattered
-     * small detached puffs from every jittered-grid cluster overlapping the box.
-     */
-    private void gatherEllipsoids(float minX, float maxX, float minZ, float maxZ, float baseY, int step) {
+    /** Collects all ellipsoids (5 base + 5 domes + 90 bumps) from neighbouring grid squares. */
+    private void gatherEllipsoids(float minX, float maxX, float minZ, float maxZ, float baseY) {
         ellCount = 0;
-        int gx0 = floor((minX - MAX_CLUSTER_REACH) / CLUSTER_GRID);
-        int gx1 = floor((maxX + MAX_CLUSTER_REACH) / CLUSTER_GRID);
-        int gz0 = floor((minZ - MAX_CLUSTER_REACH) / CLUSTER_GRID);
-        int gz1 = floor((maxZ + MAX_CLUSTER_REACH) / CLUSTER_GRID);
+        int gx0 = floor((minX - CLUSTER_GATHER_PAD) / CLUSTER_GRID);
+        int gx1 = floor((maxX + CLUSTER_GATHER_PAD) / CLUSTER_GRID);
+        int gz0 = floor((minZ - CLUSTER_GATHER_PAD) / CLUSTER_GRID);
+        int gz1 = floor((maxZ + CLUSTER_GATHER_PAD) / CLUSTER_GRID);
 
         for (int gz = gz0; gz <= gz1; gz++) {
             for (int gx = gx0; gx <= gx1; gx++) {
-                emitClusterEllipsoids(gx, gz, baseY, minX, maxX, minZ, maxZ, step);
+                emitClusterEllipsoids(gx, gz, baseY, minX, maxX, minZ, maxZ);
             }
         }
     }
 
-    /**
-     * Deterministically generates one cloud cluster for jittered grid cell (gx, gz):
-     * - Wider than it is tall: 150-300 blocks wide and 50-120 blocks high.
-     * - Wide base of large overlapping ellipsoids.
-     * - 3-6 wide rounded overlapping domes of different heights on top (no cones,
-     *   pointed tips, or thin columns; every dome at least half as wide as its height).
-     * - Plus ~30% cauliflower sub-lumps and small detached puffs.
-     */
+    /** Exact port of cloud_reference.py cluster(i, j). */
     private void emitClusterEllipsoids(int gx, int gz, float baseY,
                                        float boxMinX, float boxMaxX,
-                                       float boxMinZ, float boxMaxZ,
-                                       int step) {
-        int seq = 1;
-        // Random skips for wide blue gaps (~26% of grid cells skipped).
-        if (random3(gx, seq++, gz) < 0.26f) {
-            if (step >= 4) {
-                int hCount = 1 + (int) (random3(gx, seq++, gz) * 2f);
-                for (int i = 0; i < hCount; i++) {
-                    float hx = (gx + 0.20f + 0.60f * random3(gx, seq++, gz)) * CLUSTER_GRID;
-                    float hz = (gz + 0.20f + 0.60f * random3(gx, seq++, gz)) * CLUSTER_GRID;
-                    float rx = lerp(24f, 40f, random3(gx, seq++, gz));
-                    float rz = lerp(24f, 40f, random3(gx, seq++, gz));
-                    float ry = lerp(12f, 20f, random3(gx, seq++, gz));
-                    float hy = baseY + lerp(6f, 18f, random3(gx, seq++, gz));
-                    addEllipsoid(hx, hy, hz, rx, ry, rz, false, baseY, boxMinX, boxMaxX, boxMinZ, boxMaxZ);
-                }
-            }
+                                       float boxMinZ, float boxMaxZ) {
+        if (h01(gx, gz, 0) >= 0.85f) {
             return;
         }
-
-        float cx = (gx + 0.22f + 0.56f * random3(gx, seq++, gz)) * CLUSTER_GRID;
-        float cz = (gz + 0.22f + 0.56f * random3(gx, seq++, gz)) * CLUSTER_GRID;
-
+        double cx = (gx + 0.5 + 0.6 * (h01(gx, gz, 1) - 0.5)) * CLUSTER_GRID;
+        double cz = (gz + 0.5 + 0.6 * (h01(gx, gz, 2) - 0.5)) * CLUSTER_GRID;
         if (cx + MAX_CLUSTER_REACH < boxMinX || cx - MAX_CLUSTER_REACH > boxMaxX
                 || cz + MAX_CLUSTER_REACH < boxMinZ || cz - MAX_CLUSTER_REACH > boxMaxZ) {
             return;
         }
 
-        // Strict cluster proportions: 150-300 blocks wide and 50-120 blocks high, always wider than tall.
-        float targetWidth = lerp(155f, 290f, random3(gx, seq++, gz));
-        float maxH = Math.min(118f, targetWidth * 0.72f);
-        float targetHeight = lerp(52f, maxH, random3(gx, seq++, gz));
-        float wScale = targetWidth / 220f;
-        float hScale = targetHeight / 85f;
-        boolean doSubLumps = step <= 1;
+        double sr = h01(gx, gz, 3);
+        double s = 0.65 + 0.75 * sr * sr;
+        double R = 138.0 * s;
+        double H = 140.0 * s;
 
-        // 1. Wide base of 5-8 large overlapping rounded ellipsoids.
-        int baseCount = 5 + (int) (random3(gx, seq++, gz) * 4f);
-        for (int i = 0; i < baseCount; i++) {
-            float angle = i == 0
-                    ? random3(gx, seq++, gz) * (float) (Math.PI * 2.0)
-                    : ((i - 1) / (float) (baseCount - 1)) * (float) (Math.PI * 2.0)
-                            + (random3(gx, seq++, gz) - 0.5f) * 0.65f;
-            float dist = (i == 0
-                    ? random3(gx, seq++, gz) * 10f
-                    : lerp(30f, 62f, random3(gx, seq++, gz))) * wScale;
-            float rx = (i == 0 ? lerp(42f, 56f, random3(gx, seq++, gz)) : lerp(34f, 48f, random3(gx, seq++, gz))) * wScale;
-            float rz = (i == 0 ? lerp(42f, 56f, random3(gx, seq++, gz)) : lerp(34f, 48f, random3(gx, seq++, gz))) * wScale;
-            float ry = (i == 0 ? lerp(22f, 32f, random3(gx, seq++, gz)) : lerp(18f, 28f, random3(gx, seq++, gz))) * hScale;
-            float ex = cx + (float) Math.cos(angle) * dist;
-            float ey = baseY + lerp(2f, 11f, random3(gx, seq++, gz));
-            float ez = cz + (float) Math.sin(angle) * dist;
-            addEllipsoid(ex, ey, ez, rx, ry, rz, false, baseY, boxMinX, boxMaxX, boxMinZ, boxMaxZ);
-            if (doSubLumps) {
-                seq = emitSubLumps(gx, gz, seq, ex, ey, ez, rx, ry, rz, 3, baseY, boxMinX, boxMaxX, boxMinZ, boxMaxZ);
-            }
+        int seq = 10;
+        double[] bx = new double[10];
+        double[] by = new double[10];
+        double[] bz = new double[10];
+        double[] ba = new double[10];
+        double[] bb = new double[10];
+
+        // 5 base ellipsoids
+        for (int k = 0; k < 5; k++) {
+            double u0 = h01(gx, gz, ++seq);
+            double u1 = h01(gx, gz, ++seq);
+            double u2 = h01(gx, gz, ++seq);
+            double t = 2.0 * Math.PI * (k + u0 * 0.5) / 5.0;
+            double d = 0.55 * R * Math.sqrt(u1);
+            double a = R * (0.40 + 0.15 * u2);
+            bx[k] = cx + d * Math.cos(t);
+            by[k] = baseY + 0.12 * H;
+            bz[k] = cz + d * Math.sin(t);
+            ba[k] = a;
+            bb[k] = 0.38 * H;
+            addEllipsoid((float) bx[k], (float) by[k], (float) bz[k],
+                    (float) ba[k], (float) bb[k], (float) H,
+                    boxMinX, boxMaxX, boxMinZ, boxMaxZ);
         }
 
-        // 2. 3-6 overlapping rounded domes of different heights on top (broad shoulders, zero cones or pointed tips).
-        int domeCount = 3 + (int) (random3(gx, seq++, gz) * 4f);
-        float baseAngle = random3(gx, seq++, gz) * (float) (Math.PI * 2.0);
-        for (int d = 0; d < domeCount; d++) {
-            float angle = baseAngle + (d / (float) domeCount) * (float) (Math.PI * 2.0)
-                    + (random3(gx, seq++, gz) - 0.5f) * 0.55f;
-            float dist = (d == 0
-                    ? lerp(8f, 24f, random3(gx, seq++, gz))
-                    : lerp(22f, 44f, random3(gx, seq++, gz))) * wScale;
-            float heightFrac = d == 0
-                    ? lerp(0.86f, 1.00f, random3(gx, seq++, gz))
-                    : (d == 1 ? lerp(0.68f, 0.90f, random3(gx, seq++, gz)) : lerp(0.48f, 0.80f, random3(gx, seq++, gz)));
-            float peak = targetHeight * heightFrac;
-            // Enforce broad rounded dome proportions (diameter >= 80% of height, always >= 0.5 * height).
-            float minHalfWidth = Math.max(26f, peak * 0.40f);
-            float rx = Math.max(minHalfWidth, lerp(34f, 48f, random3(gx, seq++, gz)) * wScale);
-            float rz = Math.max(minHalfWidth, lerp(34f, 48f, random3(gx, seq++, gz)) * wScale);
-            float ry = Math.min(peak * 0.50f, lerp(20f, 30f, random3(gx, seq++, gz)) * hScale);
-            float dx = cx + (float) Math.cos(angle) * dist;
-            float dz = cz + (float) Math.sin(angle) * dist;
-            float ey = Math.max(baseY + 14f, baseY + peak - ry * 1.02f);
-
-            // Wide rounded shoulder under taller domes so domes overlap seamlessly.
-            if (peak > 58f) {
-                float sRy = lerp(19f, 27f, random3(gx, seq++, gz)) * hScale;
-                float sEy = baseY + lerp(16f, peak * 0.45f, random3(gx, seq++, gz));
-                addEllipsoid(dx, sEy, dz, rx * 1.15f, sRy, rz * 1.15f, false,
-                        baseY, boxMinX, boxMaxX, boxMinZ, boxMaxZ);
-            }
-            addEllipsoid(dx, ey, dz, rx, ry, rz, false, baseY, boxMinX, boxMaxX, boxMinZ, boxMaxZ);
-            if (doSubLumps) {
-                seq = emitSubLumps(gx, gz, seq, dx, ey, dz, rx, ry, rz, 3, baseY, boxMinX, boxMaxX, boxMinZ, boxMaxZ);
-            }
+        // 5 dome ellipsoids
+        for (int k = 0; k < 5; k++) {
+            double u0 = h01(gx, gz, ++seq);
+            double u1 = h01(gx, gz, ++seq);
+            double u2 = h01(gx, gz, ++seq);
+            double u3 = h01(gx, gz, ++seq);
+            double t = 2.0 * Math.PI * u0;
+            double d = 0.45 * R * u1;
+            double a = R * (0.24 + 0.16 * u2);
+            double y = baseY + H * (0.35 + 0.40 * u3) * (1.0 - 0.3 * d / R);
+            double b = Math.min(0.85 * a, 0.45 * H);
+            int idx = 5 + k;
+            bx[idx] = cx + d * Math.cos(t);
+            by[idx] = y;
+            bz[idx] = cz + d * Math.sin(t);
+            ba[idx] = a;
+            bb[idx] = b;
+            addEllipsoid((float) bx[idx], (float) by[idx], (float) bz[idx],
+                    (float) ba[idx], (float) bb[idx], (float) H,
+                    boxMinX, boxMaxX, boxMinZ, boxMaxZ);
         }
 
-        // 3. Scattered small detached puffs around cluster edges.
-        int puffCount = doSubLumps ? (10 + (int) (random3(gx, seq++, gz) * 5f)) : 3;
-        for (int i = 0; i < puffCount; i++) {
-            float a = (i / (float) puffCount) * (float) (Math.PI * 2.0) + (random3(gx, seq++, gz) - 0.5f) * 0.6f;
-            float dist = lerp(52f, 108f, random3(gx, seq++, gz)) * wScale;
-            float px = cx + (float) Math.cos(a) * dist;
-            float pz = cz + (float) Math.sin(a) * dist;
-            float py = baseY + lerp(4f, targetHeight * 0.82f, random3(gx, seq++, gz));
-            float rx = lerp(3.8f, 7.2f, random3(gx, seq++, gz));
-            float ry = lerp(3.5f, 6.8f, random3(gx, seq++, gz));
-            float rz = lerp(3.8f, 7.2f, random3(gx, seq++, gz));
-            addEllipsoid(px, py, pz, rx, ry, rz, true, baseY, boxMinX, boxMaxX, boxMinZ, boxMaxZ);
+        // 9 cauliflower bumps on each of the 10 big ellipsoids
+        for (int m = 0; m < 10; m++) {
+            double x = bx[m], y = by[m], z = bz[m], a = ba[m], b = bb[m];
+            for (int k = 0; k < 9; k++) {
+                double dy = h01(gx, gz, ++seq);
+                double t = 2.0 * Math.PI * h01(gx, gz, ++seq);
+                double u2 = h01(gx, gz, ++seq);
+                double q = Math.sqrt(1.0 - dy * dy);
+                double r = a * (0.22 + 0.14 * u2);
+                addEllipsoid(
+                        (float) (x + 0.92 * a * q * Math.cos(t)),
+                        (float) (y + 0.92 * b * dy),
+                        (float) (z + 0.92 * a * q * Math.sin(t)),
+                        (float) r, (float) (r * 0.85), (float) H,
+                        boxMinX, boxMaxX, boxMinZ, boxMaxZ);
+            }
         }
     }
 
-    /** Scatters smaller overlapping cauliflower sub-lumps (~30% of parent size) around dome shoulders. */
-    private int emitSubLumps(int gx, int gz, int seq,
-                             float px, float py, float pz,
-                             float rx, float ry, float rz,
-                             int count, float baseY,
-                             float boxMinX, float boxMaxX,
-                             float boxMinZ, float boxMaxZ) {
-        for (int k = 0; k < count; k++) {
-            float a = random3(gx, seq++, gz) * (float) (Math.PI * 2.0);
-            float radFrac = lerp(0.48f, 0.86f, random3(gx, seq++, gz));
-            float yFrac = lerp(0.14f, 0.56f, random3(gx, seq++, gz));
-            float sFrac = lerp(0.28f, 0.36f, random3(gx, seq++, gz));
-            float sx = rx * sFrac;
-            float sy = ry * sFrac;
-            float sz = rz * sFrac;
-            float lx = px + (float) Math.cos(a) * rx * radFrac;
-            float ly = Math.max(baseY + 4f, py + ry * yFrac);
-            float lz = pz + (float) Math.sin(a) * rz * radFrac;
-            addEllipsoid(lx, ly, lz, sx, sy, sz, false, baseY, boxMinX, boxMaxX, boxMinZ, boxMaxZ);
-        }
-        return seq;
-    }
-
-    private void addEllipsoid(float ex, float ey, float ez,
-                              float rx, float ry, float rz, boolean isPuff,
-                              float baseY, float boxMinX, float boxMaxX,
-                              float boxMinZ, float boxMaxZ) {
-        float maxTop = baseY + MAX_CLOUD_HEIGHT - 4f;
-        if (ey + ry * MAX_NOISE_SCALE > maxTop) {
-            ey = Math.max(baseY + 8f, maxTop - ry * MAX_NOISE_SCALE);
-        }
-        if (ex + rx * MAX_NOISE_SCALE < boxMinX || ex - rx * MAX_NOISE_SCALE > boxMaxX
-                || ez + rz * MAX_NOISE_SCALE < boxMinZ || ez - rz * MAX_NOISE_SCALE > boxMaxZ) {
+    private void addEllipsoid(float ex, float ey, float ez, float a, float b, float clusterH,
+                              float boxMinX, float boxMaxX, float boxMinZ, float boxMaxZ) {
+        if (ex + a * MAX_ENVELOPE < boxMinX || ex - a * MAX_ENVELOPE > boxMaxX
+                || ez + a * MAX_ENVELOPE < boxMinZ || ez - a * MAX_ENVELOPE > boxMaxZ) {
             return;
         }
         if (ellCount >= ellEx.length) {
@@ -934,161 +784,129 @@ public final class CloudMesher {
             ellEx = Arrays.copyOf(ellEx, next);
             ellEy = Arrays.copyOf(ellEy, next);
             ellEz = Arrays.copyOf(ellEz, next);
-            ellRx = Arrays.copyOf(ellRx, next);
-            ellRy = Arrays.copyOf(ellRy, next);
-            ellRz = Arrays.copyOf(ellRz, next);
-            ellInvRx = Arrays.copyOf(ellInvRx, next);
-            ellInvRy = Arrays.copyOf(ellInvRy, next);
-            ellInvRz = Arrays.copyOf(ellInvRz, next);
-            ellIsPuff = Arrays.copyOf(ellIsPuff, next);
+            ellA = Arrays.copyOf(ellA, next);
+            ellB = Arrays.copyOf(ellB, next);
+            ellInvA = Arrays.copyOf(ellInvA, next);
+            ellInvB = Arrays.copyOf(ellInvB, next);
+            ellClusterH = Arrays.copyOf(ellClusterH, next);
         }
         int i = ellCount++;
         ellEx[i] = ex;
         ellEy[i] = ey;
         ellEz[i] = ez;
-        ellRx[i] = rx;
-        ellRy[i] = ry;
-        ellRz[i] = rz;
-        ellInvRx[i] = 1f / rx;
-        ellInvRy[i] = 1f / ry;
-        ellInvRz[i] = 1f / rz;
-        ellIsPuff[i] = isPuff;
+        ellA[i] = a;
+        ellB[i] = b;
+        ellInvA[i] = 1f / a;
+        ellInvB[i] = 1f / b;
+        ellClusterH[i] = clusterH;
     }
 
-    /** Tests occupancy over pre-filtered column ellipsoids and computes per-lump directional shading. */
-    private byte evaluateColumnPoint(float wx, float wy, float wz, float baseY,
-                                     float sx, float sy, float sz) {
-        if (wy < baseY) {
-            return 0;
-        }
-        boolean noiseEvaluated = false;
-        float rScaleSq = 1f;
-        byte result = 0;
-        int bestCoreIdx = -1;
-        float bestCoreD2 = 1e9f;
-        int bestPuffIdx = -1;
-        float bestPuffD2 = 1e9f;
-
+    /** Evaluates pre-filtered column ellipsoids against exact fbm threshold (lift checked by caller). */
+    private boolean evaluateColumnPoint(float wx, float wy, float wz) {
+        float minD2 = 1e9f;
+        int bestIdx = -1;
         for (int c = 0; c < colEllCount; c++) {
             int i = colElls[c];
-            float dx = (wx - ellEx[i]) * ellInvRx[i];
-            float dy = (wy - ellEy[i]) * ellInvRy[i];
-            float dz = (wz - ellEz[i]) * ellInvRz[i];
+            float dx = (wx - ellEx[i]) * ellInvA[i];
+            float dy = (wy - ellEy[i]) * ellInvB[i];
+            float dz = (wz - ellEz[i]) * ellInvA[i];
             float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > MAX_NOISE_SCALE_SQ) {
-                continue;
-            }
-            boolean inside;
-            if (d2 < MIN_NOISE_SCALE_SQ) {
-                inside = true;
-            } else {
-                if (!noiseEvaluated) {
-                    float rs = radiusScale3D(wx, wy, wz);
-                    rScaleSq = rs * rs;
-                    noiseEvaluated = true;
-                }
-                inside = d2 <= rScaleSq;
-            }
-            if (!inside) {
-                continue;
-            }
-            if (!ellIsPuff[i]) {
-                result = 2;
-                if (d2 < bestCoreD2) {
-                    bestCoreD2 = d2;
-                    bestCoreIdx = i;
-                }
-            } else {
-                if (result == 0) {
-                    result = 1;
-                }
-                if (d2 < bestPuffD2) {
-                    bestPuffD2 = d2;
-                    bestPuffIdx = i;
-                }
+            if (d2 < minD2) {
+                minD2 = d2;
+                bestIdx = i;
             }
         }
-
-        if (result == 0) {
-            return 0;
-        }
-        int best = result == 2 ? bestCoreIdx : bestPuffIdx;
-        float dx = (wx - ellEx[best]) * ellInvRx[best];
-        float dy = (wy - ellEy[best]) * ellInvRy[best];
-        float dz = (wz - ellEz[best]) * ellInvRz[best];
-        float invLen = 1f / (float) Math.max(0.15, Math.sqrt(dx * dx + dy * dy + dz * dz));
-        float lumpTop = clamp01((dy + 0.45f) / 1.05f);
-        float lumpSun = clamp01(((dx * sx + dy * sy + dz * sz) * invLen) * 0.55f + 0.55f);
-        lastLumpShade = 0.65f * lumpTop + 0.35f * lumpSun;
-        return result;
-    }
-
-    /** Tests whether world coordinate (wx, wy, wz) lies inside any gathered ellipsoid. */
-    private boolean isPointInsideEllipsoids(float wx, float wy, float wz, float baseY) {
-        if (wy < baseY) {
+        if (bestIdx < 0 || minD2 >= MAX_ENVELOPE_SQ) {
             return false;
         }
-        boolean noiseEvaluated = false;
-        float rScaleSq = 1f;
-        for (int i = 0; i < ellCount; i++) {
-            float dx = (wx - ellEx[i]) * ellInvRx[i];
-            float dy = (wy - ellEy[i]) * ellInvRy[i];
-            float dz = (wz - ellEz[i]) * ellInvRz[i];
-            float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 > MAX_NOISE_SCALE_SQ) continue;
-            if (d2 < MIN_NOISE_SCALE_SQ) return true;
-            if (!noiseEvaluated) {
-                float rs = radiusScale3D(wx, wy, wz);
-                rScaleSq = rs * rs;
-                noiseEvaluated = true;
-            }
-            if (d2 <= rScaleSq) return true;
+        lastClusterH = ellClusterH[bestIdx];
+        if (minD2 < MIN_ENVELOPE_SQ) {
+            return true;
         }
-        return false;
+        double d = Math.sqrt(minD2);
+        double w = fbm(wx, wy, wz);
+        return d < 1.0 + 0.8 * (w - 0.5);
     }
 
-    /**
-     * Multi-octave 3D bump field: gentle wave + cauliflower lobe + 1-2 cube
-     * surface bumps so lobes read rounded yet richly textured.
-     */
-    private float radiusScale3D(float wx, float wy, float wz) {
-        float n1 = valueNoise3(wx / 22f, wy / 18f, wz / 22f);
-        float n2 = valueNoise3(wx / 10f + 17.3f, wy / 9f - 9.1f, wz / 10f + 23.7f);
-        float n3 = valueNoise3(wx / 5.0f + 41.7f, wy / 4.6f - 13.4f, wz / 5.0f + 29.1f);
-        float combined = (n1 * 0.34f + n2 * 0.34f + n3 * 0.32f - 0.5f) * 2.0f;
-        return 1.0f + 0.36f * combined;
+    /** Full world-space shape test over all gathered ellipsoids: d < 1 + 0.8*(w - 0.5) and y-base >= lift. */
+    private boolean isPointInsideEllipsoids(float wx, float wy, float wz, float baseY) {
+        if (wy < baseY || wy >= baseY + MAX_CLOUD_HEIGHT) {
+            return false;
+        }
+        float minD2 = 1e9f;
+        for (int i = 0; i < ellCount; i++) {
+            float dx = (wx - ellEx[i]) * ellInvA[i];
+            float dy = (wy - ellEy[i]) * ellInvB[i];
+            float dz = (wz - ellEz[i]) * ellInvA[i];
+            float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < minD2) {
+                minD2 = d2;
+            }
+        }
+        if (minD2 >= MAX_ENVELOPE_SQ) {
+            return false;
+        }
+        double lift = 14.0 * vnoise(wx / 40.0, 0.0, wz / 40.0);
+        if (wy - baseY < lift) {
+            return false;
+        }
+        if (minD2 < MIN_ENVELOPE_SQ) {
+            return true;
+        }
+        double d = Math.sqrt(minD2);
+        double w = fbm(wx, wy, wz);
+        return d < 1.0 + 0.8 * (w - 0.5);
     }
 
-    private int volumeLayerCount(CloudSettings s) {
-        return (int) Math.ceil(MAX_CLOUD_HEIGHT / (float) Math.max(1, s.cellSizeY));
+    /** Exact port of h01(i, j, k) using 32-bit int overflow and unsigned >>> shifts. */
+    private float h01(int i, int j, int k) {
+        int x = i * 374761393 + j * 668265263 + k * 1274126177 + volumeSeed * 1103515245;
+        x = (x ^ (x >>> 13)) * 1274126177;
+        return ((x ^ (x >>> 16)) & 0xFFFFFF) / 16777216.0f;
     }
 
-    private float valueNoise3(float x, float y, float z) {
-        int x0 = floor(x), y0 = floor(y), z0 = floor(z);
-        float fx = fade(x - x0), fy = fade(y - y0), fz = fade(z - z0);
-        float c000 = random3(x0, y0, z0);
-        float c100 = random3(x0 + 1, y0, z0);
-        float c010 = random3(x0, y0 + 1, z0);
-        float c110 = random3(x0 + 1, y0 + 1, z0);
-        float c001 = random3(x0, y0, z0 + 1);
-        float c101 = random3(x0 + 1, y0, z0 + 1);
-        float c011 = random3(x0, y0 + 1, z0 + 1);
-        float c111 = random3(x0 + 1, y0 + 1, z0 + 1);
-        float a = lerp(lerp(c000, c100, fx), lerp(c010, c110, fx), fy);
-        float b = lerp(lerp(c001, c101, fx), lerp(c011, c111, fx), fy);
-        return lerp(a, b, fz);
+    /** Exact port of r(a, b, c) inside vnoise using 32-bit int overflow and unsigned >>> shifts. */
+    private double rnoise(int a, int b, int c) {
+        int n = a * 374761393 + b * 668265263 + c * 1442695041 + volumeSeed;
+        n = (n ^ (n >>> 13)) * 1274126177;
+        return ((n ^ (n >>> 16)) & 0xFFFF) / 65535.0;
     }
 
-    private float random3(int x, int y, int z) {
-        long h = volumeSeed ^ (long) x * 0x9E3779B97F4A7C15L
-                ^ (long) y * 0xC2B2AE3D27D4EB4FL
-                ^ (long) z * 0x165667B19E3779F9L;
-        h ^= h >>> 33;
-        h *= 0xFF51AFD7ED558CCDL;
-        h ^= h >>> 33;
-        h *= 0xC4CEB9FE1A85EC53L;
-        h ^= h >>> 33;
-        return (int) ((h >>> 40) & 0xFFFFFF) / (float) (1 << 24);
+    /** Exact port of vnoise(x, y, z) using smoothstep u = t*t*(3-2*t). */
+    private double vnoise(double x, double y, double z) {
+        int xi = (int) Math.floor(x);
+        int yi = (int) Math.floor(y);
+        int zi = (int) Math.floor(z);
+        double fx = x - xi;
+        double fy = y - yi;
+        double fz = z - zi;
+        double u = fx * fx * (3.0 - 2.0 * fx);
+        double v = fy * fy * (3.0 - 2.0 * fy);
+        double w = fz * fz * (3.0 - 2.0 * fz);
+
+        double c000 = rnoise(xi, yi, zi);
+        double c100 = rnoise(xi + 1, yi, zi);
+        double c010 = rnoise(xi, yi + 1, zi);
+        double c110 = rnoise(xi + 1, yi + 1, zi);
+        double c001 = rnoise(xi, yi, zi + 1);
+        double c101 = rnoise(xi + 1, yi, zi + 1);
+        double c011 = rnoise(xi, yi + 1, zi + 1);
+        double c111 = rnoise(xi + 1, yi + 1, zi + 1);
+
+        double x00 = c000 + (c100 - c000) * u;
+        double x10 = c010 + (c110 - c010) * u;
+        double x01 = c001 + (c101 - c001) * u;
+        double x11 = c011 + (c111 - c011) * u;
+        double y0 = x00 + (x10 - x00) * v;
+        double y1 = x01 + (x11 - x01) * v;
+        return y0 + (y1 - y0) * w;
+    }
+
+    /** Exact port of fbm(x, y, z) at scales 32, 16, 8. */
+    private double fbm(double x, double y, double z) {
+        return (vnoise(x / 32.0, y / 32.0, z / 32.0)
+                + 0.5 * vnoise(x / 16.0, y / 16.0, z / 16.0)
+                + 0.25 * vnoise(x / 8.0, y / 8.0, z / 8.0)) / 1.75;
     }
 
     private static int floor(float value) {
@@ -1096,30 +914,8 @@ public final class CloudMesher {
         return value < i ? i - 1 : i;
     }
 
-    private static float fade(float t) {
-        return t * t * t * (t * (t * 6f - 15f) + 10f);
-    }
-
-    private static float lerp(float a, float b, float t) {
-        return a + (b - a) * t;
-    }
-
     private static float clamp01(float v) {
         return v < 0f ? 0f : (v > 1f ? 1f : v);
-    }
-
-    private static float smoothstep(float edge0, float edge1, float value) {
-        float t = clamp01((value - edge0) / (edge1 - edge0));
-        return t * t * (3f - 2f * t);
-    }
-
-    private static boolean hasAnyNeighbor6(byte[] occupied, int x, int y, int z, int w, int layers) {
-        return isOccupied(occupied, x, y + 1, z, w, layers)
-                || isOccupied(occupied, x, y - 1, z, w, layers)
-                || isOccupied(occupied, x + 1, y, z, w, layers)
-                || isOccupied(occupied, x - 1, y, z, w, layers)
-                || isOccupied(occupied, x, y, z + 1, w, layers)
-                || isOccupied(occupied, x, y, z - 1, w, layers);
     }
 
     private static int exposedFaces(byte[] occupied, int x, int y, int z, int w, int layers) {

@@ -194,8 +194,8 @@ public final class CloudRenderer {
             hasClipFrustum = true;
         }
 
-        float fogEnd = Math.max(128f, s.cloudDistance);
-        float fogStart = fogEnd * 0.48f;
+        float fogEnd = Math.max(701f, s.cloudDistance);
+        float fogStart = Math.min(700f, fogEnd * 0.45f);
         float fogEndSq = fogEnd * fogEnd;
         float fogStartSq = fogStart * fogStart;
         float fadeBand = Math.max(1f, fogEnd - fogStart);
@@ -275,8 +275,9 @@ public final class CloudRenderer {
             float offZ = engine.regionWorldZ(e.rz) - camZf;
 
             float farX = Math.max(Math.abs(offX), Math.abs(offX + regionSize));
+            float farY = Math.max(Math.abs(minCloudY), Math.abs(maxCloudY));
             float farZ = Math.max(Math.abs(offZ), Math.abs(offZ + regionSize));
-            boolean needsFog = (farX * farX + farZ * farZ) > fogStartSq;
+            boolean needsFog = (farX * farX + farY * farY + farZ * farZ) > fogStartSq;
 
             int quads = mesh.quadCount();
             for (int q = 0; q < quads; q++) {
@@ -286,10 +287,10 @@ public final class CloudRenderer {
                 float vx2 = src[o + 6] + offX, vy2 = src[o + 7] - camYf, vz2 = src[o + 8] + offZ;
                 float vx3 = src[o + 9] + offX, vy3 = src[o + 10] - camYf, vz3 = src[o + 11] + offZ;
 
-                float d0Sq = vx0 * vx0 + vz0 * vz0;
-                float d1Sq = vx1 * vx1 + vz1 * vz1;
-                float d2Sq = vx2 * vx2 + vz2 * vz2;
-                float d3Sq = vx3 * vx3 + vz3 * vz3;
+                float d0Sq = vx0 * vx0 + vy0 * vy0 + vz0 * vz0;
+                float d1Sq = vx1 * vx1 + vy1 * vy1 + vz1 * vz1;
+                float d2Sq = vx2 * vx2 + vy2 * vy2 + vz2 * vz2;
+                float d3Sq = vx3 * vx3 + vy3 * vy3 + vz3 * vz3;
                 if (needsFog && d0Sq >= fogEndSq && d1Sq >= fogEndSq && d2Sq >= fogEndSq && d3Sq >= fogEndSq) {
                     continue;
                 }
@@ -417,18 +418,9 @@ public final class CloudRenderer {
      */
     private void precomputePaletteStops(float[] solar, float daylight, float sunset,
                                         float nightBrightness, float rain, float rainDarkening) {
-        float keyX = solar[0];
-        float keyY = Math.max(0.08f, Math.abs(solar[1]));
-        float keyZ = 0.08f;
-        float keyLen = (float) Math.sqrt(keyX * keyX + keyY * keyY + keyZ * keyZ);
-        float sunNx = keyX / keyLen;
-        float sunNy = keyY / keyLen;
-        float sunNz = keyZ / keyLen;
-
-        // Very weak face-direction shading: [0.975 .. 1.000] -> 2.5% difference (< 8%, no grey tint).
+        // Exact cloud_reference.py lighting: all face shading differences come from lit and bottom *= 0.75.
         for (int f = 0; f < CloudMesher.FACE_COUNT; f++) {
-            float dot = FACE_NX[f] * sunNx + FACE_NY[f] * sunNy + FACE_NZ[f] * sunNz;
-            dirBias[f] = 0.975f + 0.025f * (0.5f + 0.5f * dot);
+            dirBias[f] = 1.0f;
         }
 
         float rainMul = rain > 0.01f ? (1f - rainDarkening * 0.65f * rain) : 1f;
@@ -498,8 +490,7 @@ public final class CloudRenderer {
         float alpha = isEdge ? opacity : 1.0f;
         if (needsFog) {
             float dist = (float) Math.sqrt(distSq);
-            float ft = clamp01((dist - fogStart) / fadeBand);
-            float fogFactor = ft * ft * (3f - 2f * ft);
+            float fogFactor = clamp01((dist - fogStart) / fadeBand);
             cr = cr + (fogR - cr) * fogFactor;
             cg = cg + (fogG - cg) * fogFactor;
             cb = cb + (fogB - cb) * fogFactor;
@@ -692,18 +683,18 @@ public final class CloudRenderer {
 
         if (tryReadLiveFogColor(state, outFog) && (outFog[0] + outFog[1] + outFog[2] > 0.02f || daylight <= 0.05f)) {
             if (hasSky && daylight > 0.35f) {
-                // Fade distant clouds into the sky's blue rather than washed-out white fog.
-                outFog[0] = clamp01(lerp(outFog[0], outSky[0], 0.62f));
-                outFog[1] = clamp01(lerp(outFog[1], outSky[1], 0.62f));
-                outFog[2] = clamp01(lerp(outFog[2], outSky[2], 0.62f));
+                // Blend distant clouds directly to sky colour (cloud_reference.py fog).
+                outFog[0] = clamp01(lerp(outFog[0], outSky[0], 0.85f));
+                outFog[1] = clamp01(lerp(outFog[1], outSky[1], 0.85f));
+                outFog[2] = clamp01(lerp(outFog[2], outSky[2], 0.85f));
             }
             return;
         }
 
         if (hasSky) {
-            outFog[0] = clamp01(lerp(outSky[0], fallbackHorizonR, 0.28f));
-            outFog[1] = clamp01(lerp(outSky[1], fallbackHorizonG, 0.28f));
-            outFog[2] = clamp01(lerp(outSky[2], fallbackHorizonB, 0.28f));
+            outFog[0] = outSky[0];
+            outFog[1] = outSky[1];
+            outFog[2] = outSky[2];
         } else {
             outFog[0] = fallbackHorizonR;
             outFog[1] = fallbackHorizonG;

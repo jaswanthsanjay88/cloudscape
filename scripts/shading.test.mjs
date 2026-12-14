@@ -1,190 +1,150 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 
-const SEED = 0x5CA1E5n;
+const CELL = 4;
+const GRID = 320;
 const BASE_Y = 192;
-const MAX_H = 150;
-const CLUSTER_GRID = 290;
-const MAX_REACH = 185;
-const MAX_NOISE_SCALE = 1.38;
-const MAX_NOISE_SCALE_SQ = MAX_NOISE_SCALE * MAX_NOISE_SCALE;
-const MIN_NOISE_SCALE_SQ = 0.40;
+const NY = 60;
+const MAX_H = NY * CELL;
+const SEED = 1234;
+const SUN_STEP_BLOCKS = 8;
+const SUN_STEPS = 8;
+const AO_OFFSET_BLOCKS = 8;
 
-const RAY_DIST = [5, 11, 19, 29, 42, 58];
-const RAY_WEIGHT = [0.28, 0.34, 0.42, 0.50, 0.58, 0.66];
-const SUN_MARCH_REACH = 60;
-const SUN_EXTINCTION_K = 0.85;
-
-function imul64(a, b) {
-  return BigInt.asUintN(64, a * b);
+// Exact Java int-overflow + >>> hashes matching CloudMesher.java
+function h01(i, j, k) {
+  let x = (Math.imul(i | 0, 374761393) + Math.imul(j | 0, 668265263) + Math.imul(k | 0, 1274126177) + Math.imul(SEED, 1103515245)) | 0;
+  x = Math.imul(x ^ (x >>> 13), 1274126177);
+  return ((x ^ (x >>> 16)) & 0xFFFFFF) / 16777216.0;
 }
-function random3(x, y, z) {
-  let h = BigInt.asUintN(
-    64,
-    SEED ^
-      imul64(BigInt(x), 0x9E3779B97F4A7C15n) ^
-      imul64(BigInt(y), 0xC2B2AE3D27D4EB4Fn) ^
-      imul64(BigInt(z), 0x165667B19E3779F9n),
+
+function rnoise(a, b, c) {
+  let n = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263) + Math.imul(c | 0, 1442695041) + (SEED | 0)) | 0;
+  n = Math.imul(n ^ (n >>> 13), 1274126177);
+  return ((n ^ (n >>> 16)) & 0xFFFF) / 65535.0;
+}
+
+function vnoise(x, y, z) {
+  const xi = Math.floor(x);
+  const yi = Math.floor(y);
+  const zi = Math.floor(z);
+  const fx = x - xi;
+  const fy = y - yi;
+  const fz = z - zi;
+  const u = fx * fx * (3.0 - 2.0 * fx);
+  const v = fy * fy * (3.0 - 2.0 * fy);
+  const w = fz * fz * (3.0 - 2.0 * fz);
+  const L = (a, b, t) => a + (b - a) * t;
+  return L(
+    L(
+      L(rnoise(xi, yi, zi), rnoise(xi + 1, yi, zi), u),
+      L(rnoise(xi, yi + 1, zi), rnoise(xi + 1, yi + 1, zi), u),
+      v,
+    ),
+    L(
+      L(rnoise(xi, yi, zi + 1), rnoise(xi + 1, yi, zi + 1), u),
+      L(rnoise(xi, yi + 1, zi + 1), rnoise(xi + 1, yi + 1, zi + 1), u),
+      v,
+    ),
+    w,
   );
-  h ^= h >> 33n;
-  h = imul64(h, 0xFF51AFD7ED558CCDn);
-  h ^= h >> 33n;
-  h = imul64(h, 0xC4CEB9FE1A85EC53n);
-  h ^= h >> 33n;
-  return Number((h >> 40n) & 0xFFFFFFn) / (1 << 24);
-}
-const lerp = (a, b, t) => a + (b - a) * t;
-const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
-const smoothstep = (e0, e1, v) => {
-  const t = clamp01((v - e0) / (e1 - e0));
-  return t * t * (3 - 2 * t);
-};
-
-function valueNoise3(x, y, z) {
-  const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z);
-  const fx = fade(x - x0), fy = fade(y - y0), fz = fade(z - z0);
-  const a = lerp(
-    lerp(random3(x0, y0, z0), random3(x0 + 1, y0, z0), fx),
-    lerp(random3(x0, y0 + 1, z0), random3(x0 + 1, y0 + 1, z0), fx),
-    fy,
-  );
-  const b = lerp(
-    lerp(random3(x0, y0, z0 + 1), random3(x0 + 1, y0, z0 + 1), fx),
-    lerp(random3(x0, y0 + 1, z0 + 1), random3(x0 + 1, y0 + 1, z0 + 1), fx),
-    fy,
-  );
-  return lerp(a, b, fz);
 }
 
-function radiusScale3D(wx, wy, wz) {
-  const n1 = valueNoise3(wx / 22, wy / 18, wz / 22);
-  const n2 = valueNoise3(wx / 10 + 17.3, wy / 9 - 9.1, wz / 10 + 23.7);
-  const n3 = valueNoise3(wx / 5.0 + 41.7, wy / 4.6 - 13.4, wz / 5.0 + 29.1);
-  const combined = (n1 * 0.34 + n2 * 0.34 + n3 * 0.32 - 0.5) * 2.0;
-  return 1.0 + 0.36 * combined;
+function fbm(x, y, z) {
+  return (vnoise(x / 32.0, y / 32.0, z / 32.0)
+    + 0.5 * vnoise(x / 16.0, y / 16.0, z / 16.0)
+    + 0.25 * vnoise(x / 8.0, y / 8.0, z / 8.0)) / 1.75;
 }
 
-function gatherEllipsoids(minX, maxX, minZ, maxZ, step = 1) {
-  const gx0 = Math.floor((minX - MAX_REACH) / CLUSTER_GRID);
-  const gx1 = Math.floor((maxX + MAX_REACH) / CLUSTER_GRID);
-  const gz0 = Math.floor((minZ - MAX_REACH) / CLUSTER_GRID);
-  const gz1 = Math.floor((maxZ + MAX_REACH) / CLUSTER_GRID);
+function gatherEllipsoids(minX, maxX, minZ, maxZ) {
+  const gx0 = Math.floor((minX - 530) / GRID);
+  const gx1 = Math.floor((maxX + 530) / GRID);
+  const gz0 = Math.floor((minZ - 530) / GRID);
+  const gz1 = Math.floor((maxZ + 530) / GRID);
   const ells = [];
-  const clusters = [];
-  const add = (ex, ey, ez, rx, ry, rz, isPuff, role, gx, gz) => {
-    const maxTop = BASE_Y + MAX_H - 4;
-    if (ey + ry * MAX_NOISE_SCALE > maxTop) ey = Math.max(BASE_Y + 8, maxTop - ry * MAX_NOISE_SCALE);
-    if (ex + rx * MAX_NOISE_SCALE < minX || ex - rx * MAX_NOISE_SCALE > maxX || ez + rz * MAX_NOISE_SCALE < minZ || ez - rz * MAX_NOISE_SCALE > maxZ) return;
-    ells.push({ ex, ey, ez, rx, ry, rz, irx: 1 / rx, iry: 1 / ry, irz: 1 / rz, isPuff, role, gx, gz });
-  };
-  const emitSubLumps = (rng, px, py, pz, rx, ry, rz, count, gx, gz) => {
-    for (let k = 0; k < count; k++) {
-      const a = rng() * Math.PI * 2;
-      const radFrac = lerp(0.48, 0.86, rng());
-      const yFrac = lerp(0.14, 0.56, rng());
-      const sFrac = lerp(0.28, 0.36, rng());
-      add(
-        px + Math.cos(a) * rx * radFrac,
-        Math.max(BASE_Y + 4, py + ry * yFrac),
-        pz + Math.sin(a) * rz * radFrac,
-        rx * sFrac, ry * sFrac, rz * sFrac, false, "sub", gx, gz,
-      );
-    }
+  const add = (ex, ey, ez, a, b, H) => {
+    if (ex + a * 1.4 < minX || ex - a * 1.4 > maxX || ez + a * 1.4 < minZ || ez - a * 1.4 > maxZ) return;
+    ells.push({ ex, ey, ez, a, b, invA: 1 / a, invB: 1 / b, H });
   };
 
   for (let gz = gz0; gz <= gz1; gz++) {
     for (let gx = gx0; gx <= gx1; gx++) {
-      let seq = 1;
-      const rng = () => random3(gx, seq++, gz);
-      if (rng() < 0.26) {
-        if (step >= 4) {
-          const hCount = 1 + Math.floor(rng() * 2);
-          for (let i = 0; i < hCount; i++) {
-            const hx = (gx + 0.20 + 0.60 * rng()) * CLUSTER_GRID;
-            const hz = (gz + 0.20 + 0.60 * rng()) * CLUSTER_GRID;
-            add(hx, BASE_Y + lerp(6, 18, rng()), hz, lerp(24, 40, rng()), lerp(12, 20, rng()), lerp(24, 40, rng()), false, "horizon", gx, gz);
-          }
+      if (h01(gx, gz, 0) >= 0.85) continue;
+      const cx = (gx + 0.5 + 0.6 * (h01(gx, gz, 1) - 0.5)) * GRID;
+      const cz = (gz + 0.5 + 0.6 * (h01(gx, gz, 2) - 0.5)) * GRID;
+      if (cx + 270 < minX || cx - 270 > maxX || cz + 270 < minZ || cz - 270 > maxZ) continue;
+      const sr = h01(gx, gz, 3);
+      const s = 0.65 + 0.75 * sr * sr;
+      const R = 138.0 * s;
+      const H = 140.0 * s;
+      let seq = 10;
+      const u = () => h01(gx, gz, ++seq);
+      const big = [];
+      for (let k = 0; k < 5; k++) {
+        const t = 2.0 * Math.PI * (k + u() * 0.5) / 5.0;
+        const d = 0.55 * R * Math.sqrt(u());
+        const a = R * (0.40 + 0.15 * u());
+        const e = [cx + d * Math.cos(t), BASE_Y + 0.12 * H, cz + d * Math.sin(t), a, 0.38 * H];
+        big.push(e);
+        add(e[0], e[1], e[2], e[3], e[4], H);
+      }
+      for (let k = 0; k < 5; k++) {
+        const t = 2.0 * Math.PI * u();
+        const d = 0.45 * R * u();
+        const a = R * (0.24 + 0.16 * u());
+        const y = BASE_Y + H * (0.35 + 0.40 * u()) * (1.0 - 0.3 * d / R);
+        const b = Math.min(0.85 * a, 0.45 * H);
+        const e = [cx + d * Math.cos(t), y, cz + d * Math.sin(t), a, b];
+        big.push(e);
+        add(e[0], e[1], e[2], e[3], e[4], H);
+      }
+      for (const [x, y, z, a, b] of big) {
+        for (let k = 0; k < 9; k++) {
+          const dy = u();
+          const t = 2.0 * Math.PI * u();
+          const q = Math.sqrt(1.0 - dy * dy);
+          const r = a * (0.22 + 0.14 * u());
+          add(x + 0.92 * a * q * Math.cos(t), y + 0.92 * b * dy, z + 0.92 * a * q * Math.sin(t), r, r * 0.85, H);
         }
-        continue;
-      }
-      const cx = (gx + 0.22 + 0.56 * rng()) * CLUSTER_GRID;
-      const cz = (gz + 0.22 + 0.56 * rng()) * CLUSTER_GRID;
-      if (cx + MAX_REACH < minX || cx - MAX_REACH > maxX || cz + MAX_REACH < minZ || cz - MAX_REACH > maxZ) continue;
-
-      const targetWidth = lerp(155, 290, rng());
-      const maxH = Math.min(118, targetWidth * 0.72);
-      const targetHeight = lerp(52, maxH, rng());
-      const wScale = targetWidth / 220;
-      const hScale = targetHeight / 85;
-      const doSub = step <= 1;
-
-      const baseCount = 5 + Math.floor(rng() * 4);
-      for (let i = 0; i < baseCount; i++) {
-        const angle = i === 0 ? rng() * Math.PI * 2 : ((i - 1) / (baseCount - 1)) * Math.PI * 2 + (rng() - 0.5) * 0.65;
-        const dist = (i === 0 ? rng() * 10 : lerp(30, 62, rng())) * wScale;
-        const rx = (i === 0 ? lerp(42, 56, rng()) : lerp(34, 48, rng())) * wScale;
-        const rz = (i === 0 ? lerp(42, 56, rng()) : lerp(34, 48, rng())) * wScale;
-        const ry = (i === 0 ? lerp(22, 32, rng()) : lerp(18, 28, rng())) * hScale;
-        const ex = cx + Math.cos(angle) * dist, ey = BASE_Y + lerp(2, 11, rng()), ez = cz + Math.sin(angle) * dist;
-        add(ex, ey, ez, rx, ry, rz, false, "base", gx, gz);
-        if (doSub) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 3, gx, gz);
-      }
-
-      const domeCount = 3 + Math.floor(rng() * 4);
-      const domes = [];
-      const baseAngle = rng() * Math.PI * 2;
-      for (let d = 0; d < domeCount; d++) {
-        const angle = baseAngle + (d / domeCount) * Math.PI * 2 + (rng() - 0.5) * 0.55;
-        const dist = (d === 0 ? lerp(8, 24, rng()) : lerp(22, 44, rng())) * wScale;
-        const heightFrac = d === 0 ? lerp(0.86, 1.00, rng()) : (d === 1 ? lerp(0.68, 0.90, rng()) : lerp(0.48, 0.80, rng()));
-        const peak = targetHeight * heightFrac;
-        const minHalfWidth = Math.max(26, peak * 0.40);
-        const rx = Math.max(minHalfWidth, lerp(34, 48, rng()) * wScale);
-        const rz = Math.max(minHalfWidth, lerp(34, 48, rng()) * wScale);
-        const ry = Math.min(peak * 0.50, lerp(20, 30, rng()) * hScale);
-        const dx = cx + Math.cos(angle) * dist, dz = cz + Math.sin(angle) * dist;
-        const ey = Math.max(BASE_Y + 14, BASE_Y + peak - ry * 1.02);
-        if (peak > 58) {
-          const sRy = lerp(19, 27, rng()) * hScale;
-          const sEy = BASE_Y + lerp(16, peak * 0.45, rng());
-          add(dx, sEy, dz, rx * 1.15, sRy, rz * 1.15, false, "shoulder", gx, gz);
-        }
-        add(dx, ey, dz, rx, ry, rz, false, "dome", gx, gz);
-        domes.push({ dx, dz, rx, rz, peak });
-        if (doSub) emitSubLumps(rng, dx, ey, dz, rx, ry, rz, 3, gx, gz);
-      }
-      clusters.push({ gx, gz, cx, cz, targetWidth, targetHeight, domeCount, domes });
-
-      const puffCount = doSub ? 10 + Math.floor(rng() * 5) : 3;
-      for (let i = 0; i < puffCount; i++) {
-        const a = (i / puffCount) * Math.PI * 2 + (rng() - 0.5) * 0.6;
-        const dist = lerp(52, 108, rng()) * wScale;
-        add(
-          cx + Math.cos(a) * dist,
-          BASE_Y + lerp(4, targetHeight * 0.82, rng()),
-          cz + Math.sin(a) * dist,
-          lerp(3.8, 7.2, rng()), lerp(3.5, 6.8, rng()), lerp(3.8, 7.2, rng()), true, "puff", gx, gz,
-        );
       }
     }
   }
-  return { ells, clusters };
+  return ells;
+}
+
+function isFilledWorld(wx, wy, wz) {
+  if (wy < BASE_Y || wy >= BASE_Y + MAX_H) return false;
+  const ells = gatherEllipsoids(wx - CELL, wx + CELL, wz - CELL, wz + CELL);
+  let minD2 = 1e9;
+  for (const e of ells) {
+    const dx = (wx - e.ex) * e.invA;
+    const dy = (wy - e.ey) * e.invB;
+    const dz = (wz - e.ez) * e.invA;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < minD2) minD2 = d2;
+  }
+  if (minD2 >= 1.96) return false;
+  const lift = 14.0 * vnoise(wx / 40.0, 0.0, wz / 40.0);
+  if (wy - BASE_Y < lift) return false;
+  if (minD2 < 0.3599) return true;
+  const d = Math.sqrt(minD2);
+  const w = fbm(wx, wy, wz);
+  return d < 1.0 + 0.8 * (w - 0.5);
 }
 
 function buildVolumetricTile(rx, rz, step = 1) {
-  const baseXZ = 4;
   const n = 32 / step;
-  const pad = 1;
+  const pad = 2;
   const w = n + pad * 2;
-  const cs = baseXZ * step;
+  const cs = CELL * step;
   const layers = Math.ceil(MAX_H / cs);
-  const ox = rx * 32 * baseXZ, oz = rz * 32 * baseXZ;
-  const sx = 0, sy = 1 / Math.hypot(1, 0.08), sz = 0.08 / Math.hypot(1, 0.08);
-  const { ells } = gatherEllipsoids(ox - pad * cs, ox + (n + pad) * cs, oz - pad * cs, oz + (n + pad) * cs, step);
+  const ox = rx * 32 * CELL;
+  const oz = rz * 32 * CELL;
+  const ells = gatherEllipsoids(ox - pad * cs, ox + (n + pad) * cs, oz - pad * cs, oz + (n + pad) * cs);
   const occ = new Uint8Array(w * w * layers);
-  const lump = new Float32Array(w * w * layers);
+  const clusterH = new Float32Array(w * w * layers);
   const idx = (x, y, z) => (y * w + z) * w + x;
 
   for (let z = -pad; z < n + pad; z++) {
@@ -194,114 +154,135 @@ function buildVolumetricTile(rx, rz, step = 1) {
       const wx = ox + (x + 0.5) * cs;
       const gx = x + pad;
       const colElls = [];
-      let maxY = -1e9;
+      let minY = 1e9, maxY = -1e9;
       for (let i = 0; i < ells.length; i++) {
         const e = ells[i];
-        const dx = (wx - e.ex) * e.irx, dz = (wz - e.ez) * e.irz;
-        if (dx * dx + dz * dz <= MAX_NOISE_SCALE_SQ) {
+        const dx = (wx - e.ex) * e.invA, dz = (wz - e.ez) * e.invA;
+        if (dx * dx + dz * dz < 1.96) {
           colElls.push(i);
-          maxY = Math.max(maxY, e.ey + e.ry * MAX_NOISE_SCALE);
+          minY = Math.min(minY, e.ey - e.b * 1.4);
+          maxY = Math.max(maxY, e.ey + e.b * 1.4);
         }
       }
       if (!colElls.length || maxY < BASE_Y) continue;
+      const lift = 14.0 * vnoise(wx / 40.0, 0.0, wz / 40.0);
+      const startL = Math.max(0, Math.floor((Math.max(BASE_Y + lift, minY) - BASE_Y) / cs));
       const topL = Math.min(layers, Math.ceil((maxY - BASE_Y) / cs));
-      for (let y = 0; y < topL; y++) {
+      for (let y = startL; y < topL; y++) {
         const wy = BASE_Y + (y + 0.5) * cs;
-        let ev = false, rSq = 1, res = 0, bestCore = -1, bestCoreD2 = 1e9, bestPuff = -1, bestPuffD2 = 1e9;
+        if (wy - BASE_Y < lift) continue;
+        let minD2 = 1e9, bestIdx = -1;
         for (const i of colElls) {
           const e = ells[i];
-          const dx = (wx - e.ex) * e.irx, dy = (wy - e.ey) * e.iry, dz = (wz - e.ez) * e.irz;
+          const dx = (wx - e.ex) * e.invA, dy = (wy - e.ey) * e.invB, dz = (wz - e.ez) * e.invA;
           const d2 = dx * dx + dy * dy + dz * dz;
-          if (d2 > MAX_NOISE_SCALE_SQ) continue;
-          let inside = false;
-          if (d2 < MIN_NOISE_SCALE_SQ) inside = true;
-          else {
-            if (!ev) { const r = radiusScale3D(wx, wy, wz); rSq = r * r; ev = true; }
-            inside = d2 <= rSq;
-          }
-          if (!inside) continue;
-          if (!e.isPuff) { res = 2; if (d2 < bestCoreD2) { bestCoreD2 = d2; bestCore = i; } }
-          else { if (res === 0) res = 1; if (d2 < bestPuffD2) { bestPuffD2 = d2; bestPuff = i; } }
+          if (d2 < minD2) { minD2 = d2; bestIdx = i; }
         }
-        if (res) {
-          const best = ells[res === 2 ? bestCore : bestPuff];
-          const dx = (wx - best.ex) * best.irx, dy = (wy - best.ey) * best.iry, dz = (wz - best.ez) * best.irz;
-          const invLen = 1 / Math.max(0.15, Math.hypot(dx, dy, dz));
-          const lumpTop = clamp01((dy + 0.45) / 1.05);
-          const lumpSun = clamp01(((dx * sx + dy * sy + dz * sz) * invLen) * 0.55 + 0.55);
+        if (bestIdx < 0 || minD2 >= 1.96) continue;
+        const ok = minD2 < 0.3599 ? true : (Math.sqrt(minD2) < 1.0 + 0.8 * (fbm(wx, wy, wz) - 0.5));
+        if (ok) {
           const vi = idx(gx, y, gz);
-          occ[vi] = res;
-          lump[vi] = 0.65 * lumpTop + 0.35 * lumpSun;
+          occ[vi] = 1;
+          clusterH[vi] = ells[bestIdx].H;
         }
       }
     }
   }
 
-  const isO = (xx, yy, zz) => xx >= 0 && xx < w && zz >= 0 && zz < w && yy >= 0 && yy < layers && occ[idx(xx, yy, zz)] !== 0;
-  const { ells: sunElls } = gatherEllipsoids(
-    ox - pad * cs + Math.min(0, sx * SUN_MARCH_REACH),
-    ox + (n + pad) * cs + Math.max(0, sx * SUN_MARCH_REACH),
-    oz - pad * cs + Math.min(0, sz * SUN_MARCH_REACH),
-    oz + (n + pad) * cs + Math.max(0, sz * SUN_MARCH_REACH),
-    step,
-  );
+  const sunLen = Math.hypot(0.35, 0.85, 0.40);
+  const sx = 0.35 / sunLen, sy = 0.85 / sunLen, sz = 0.40 / sunLen;
   const raw = new Float32Array(w * w * layers);
+  const aoStepCells = Math.max(1, Math.round(AO_OFFSET_BLOCKS / cs));
+  const isO = (xx, yy, zz) => xx >= 0 && xx < w && zz >= 0 && zz < w && yy >= 0 && yy < layers && occ[idx(xx, yy, zz)] !== 0;
+
   for (let y = 0; y < layers; y++) {
     const wy = BASE_Y + (y + 0.5) * cs;
     for (let z = 0; z < n; z++) {
       const gz = z + pad, wz = oz + (z + 0.5) * cs;
       for (let x = 0; x < n; x++) {
-        const gx = x + pad, i = idx(gx, y, gz);
-        if (!occ[i]) continue;
+        const gx = x + pad, vi = idx(gx, y, gz);
+        if (!occ[vi]) continue;
         if (isO(gx,y+1,gz) && isO(gx,y-1,gz) && isO(gx+1,y,gz) && isO(gx-1,y,gz) && isO(gx,y,gz+1) && isO(gx,y,gz-1)) continue;
         const wx = ox + (x + 0.5) * cs;
-        let filled = 0;
-        for (let s = 0; s < RAY_DIST.length; s++) {
-          const px = wx + sx * RAY_DIST[s], py = wy + sy * RAY_DIST[s], pz = wz + sz * RAY_DIST[s];
-          if (py < BASE_Y) continue;
-          let minD2 = 100;
-          for (const e of sunElls) {
-            const dx = (px - e.ex) * e.irx, dy = (py - e.ey) * e.iry, dz = (pz - e.ez) * e.irz;
-            const d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < minD2) minD2 = d2;
+        let thick = 0;
+        for (let k = 1; k <= SUN_STEPS; k++) {
+          const d = SUN_STEP_BLOCKS * k;
+          const px = wx + sx * d, py = wy + sy * d, pz = wz + sz * d;
+          if (py < BASE_Y || py >= BASE_Y + MAX_H) continue;
+          const lx = Math.floor((px - ox) / cs), ly = Math.floor((py - BASE_Y) / cs), lz = Math.floor((pz - oz) / cs);
+          if (lx >= -pad && lx < n + pad && lz >= -pad && lz < n + pad && ly >= 0 && ly < layers) {
+            if (occ[idx(lx + pad, ly, lz + pad)]) thick += 1;
+          } else {
+            const qx = (Math.floor(px / CELL) + 0.5) * CELL;
+            const qy = BASE_Y + (Math.floor((py - BASE_Y) / CELL) + 0.5) * CELL;
+            const qz = (Math.floor(pz / CELL) + 0.5) * CELL;
+            if (isFilledWorld(qx, qy, qz)) thick += 1;
           }
-          if (minD2 < 1.35) filled += smoothstep(1.16, 0.48, Math.sqrt(minD2)) * RAY_WEIGHT[s];
         }
-        const sunLight = Math.exp(-SUN_EXTINCTION_K * filled);
-        const lp = lump[i];
-        raw[i] = clamp01(0.10 + 0.48 * sunLight * (0.38 + 0.62 * lp) + 0.44 * lp);
+        let aoHits = 0;
+        for (let az = -aoStepCells; az <= aoStepCells; az += aoStepCells * 2) {
+          for (let ay = -aoStepCells; ay <= aoStepCells; ay += aoStepCells * 2) {
+            const syIdx = y + ay;
+            if (syIdx < 0 || syIdx >= layers) continue;
+            for (let ax = -aoStepCells; ax <= aoStepCells; ax += aoStepCells * 2) {
+              if (occ[idx(gx + ax, syIdx, gz + az)]) aoHits++;
+            }
+          }
+        }
+        const ao = aoHits / 8.0;
+        const hn = Math.max(0, Math.min(1, (wy - BASE_Y - 0.5 * cs) / clusterH[vi]));
+        raw[vi] = Math.max(0, Math.min(1, 0.55 * Math.exp(-0.30 * thick) + 0.30 * hn + 0.30 * (1 - ao)));
       }
     }
   }
-  return { n, layers, w, pad, cs, occ, raw, idx, isO, ells };
+  return { n, layers, w, pad, cs, occ, raw, idx, isO };
 }
 
-test("4-block cubes, wide overlapping 3-6 dome clusters (150-300 wide, 50-120 tall), width > height, and zero tile border seams", () => {
+test("Exact 20-point match between Python cloud_reference.py and Java int-overflow + >>> port", () => {
+  const pyOut = JSON.parse(execFileSync("python3", ["scripts/python_java_compare.py"], { encoding: "utf8" }));
+  assert.equal(pyOut.length, 20);
+  let trueCount = 0;
+  let falseCount = 0;
+  for (const row of pyOut) {
+    const javaPortFilled = isFilledWorld(row.wx, row.wy, row.wz);
+    assert.equal(
+      javaPortFilled,
+      row.filled,
+      `Mismatch at (${row.wx}, ${row.wy}, ${row.wz}): Python=${row.filled}, JavaPort=${javaPortFilled}`,
+    );
+    if (row.filled) trueCount++;
+    else falseCount++;
+  }
+  assert.ok(trueCount >= 6 && falseCount >= 6, `Expected mix of filled (${trueCount}) and empty (${falseCount}) test points`);
+});
+
+test("Seamless tile borders across x=0/x=31 halo and reference lighting range (#AECBEA -> #DDEBFA -> #FFFFFF)", () => {
   const t0 = buildVolumetricTile(0, 0, 1);
   const t1 = buildVolumetricTile(1, 0, 1);
+  const t2 = buildVolumetricTile(2, 1, 1);
+  const tNeg = buildVolumetricTile(-1, 0, 1);
 
-  assert.equal(t0.cs, 4, "Near LOD step 1 must produce 4-block cubes");
-
-  // 1. Tile boundary continuity across (x=31 in t0 vs x=-1 in t1 halo -> exact same world column)
+  assert.equal(t0.cs, 4);
   for (let y = 0; y < t0.layers; y++) {
     for (let z = 0; z < t0.n; z++) {
-      const i0 = t0.idx(31 + t0.pad, y, z + t0.pad);
-      const i1 = t1.idx(-1 + t1.pad, y, z + t1.pad);
-      assert.equal(t0.occ[i0], t1.occ[i1]);
+      assert.equal(
+        t0.occ[t0.idx(31 + t0.pad, y, z + t0.pad)],
+        t1.occ[t1.idx(-1 + t1.pad, y, z + t1.pad)],
+        `Tile seam mismatch at y=${y}, z=${z}`,
+      );
     }
   }
 
-  // 2. Check lighting depth across active cloud tiles (#AECBEA shadow -> #FFFFFF sunlit)
-  let minL = 1, maxL = 0, exposedCount = 0;
-  for (const tile of [t0, t1, buildVolumetricTile(0, 1, 1), buildVolumetricTile(-1, 0, 1)]) {
-    for (let z = 0; z < tile.n; z++) {
-      for (let x = 0; x < tile.n; x++) {
-        for (let y = 0; y < tile.layers; y++) {
+  let minL = 1, maxL = 0, exposed = 0;
+  for (const tile of [t0, t1, t2, tNeg]) {
+    for (let y = 0; y < tile.layers; y++) {
+      for (let z = 0; z < tile.n; z++) {
+        for (let x = 0; x < tile.n; x++) {
           const gx = x + tile.pad, gz = z + tile.pad, vi = tile.idx(gx, y, gz);
           if (!tile.occ[vi]) continue;
           const allN = tile.isO(gx,y+1,gz) && tile.isO(gx,y-1,gz) && tile.isO(gx+1,y,gz) && tile.isO(gx-1,y,gz) && tile.isO(gx,y,gz+1) && tile.isO(gx,y,gz-1);
           if (!allN) {
-            exposedCount++;
+            exposed++;
             if (tile.raw[vi] < minL) minL = tile.raw[vi];
             if (tile.raw[vi] > maxL) maxL = tile.raw[vi];
           }
@@ -309,79 +290,21 @@ test("4-block cubes, wide overlapping 3-6 dome clusters (150-300 wide, 50-120 ta
       }
     }
   }
-  assert.ok(exposedCount > 150, "Expected volumetric cloud surface around origin");
-  assert.ok(minL < 0.45, `Expected soft shadow lights < 0.45, got ${minL}`);
-  assert.ok(maxL > 0.85, `Expected bright sunlit lights > 0.85, got ${maxL}`);
-
-  // 3. Verify EVERY generated cluster matches user shape requirements:
-  //    - 150-300 wide, 50-120 tall, width > height
-  //    - 3-6 overlapping rounded domes of different heights
-  //    - every dome at least half as wide as its height (no thin columns or pointed tips)
-  const { ells: wideElls, clusters } = gatherEllipsoids(-900, 900, -900, 900, 1);
-  assert.ok(clusters.length >= 12, `Expected many clusters across 1800x1800 sky, got ${clusters.length}`);
-
-  const byClusterBBox = new Map();
-  for (const e of wideElls) {
-    if (e.isPuff || e.role === "horizon") continue;
-    const key = `${e.gx},${e.gz}`;
-    const b = byClusterBBox.get(key) || { minX: 1e9, maxX: -1e9, minZ: 1e9, maxZ: -1e9, maxTop: 0 };
-    b.minX = Math.min(b.minX, e.ex - e.rx);
-    b.maxX = Math.max(b.maxX, e.ex + e.rx);
-    b.minZ = Math.min(b.minZ, e.ez - e.rz);
-    b.maxZ = Math.max(b.maxZ, e.ez + e.rz);
-    b.maxTop = Math.max(b.maxTop, e.ey + e.ry - BASE_Y);
-    byClusterBBox.set(key, b);
-  }
-
-  for (const c of clusters) {
-    assert.ok(c.targetWidth >= 150 && c.targetWidth <= 300, `targetWidth ${c.targetWidth} outside 150-300`);
-    assert.ok(c.targetHeight >= 50 && c.targetHeight <= 120, `targetHeight ${c.targetHeight} outside 50-120`);
-    assert.ok(c.targetWidth > c.targetHeight, `cluster width ${c.targetWidth} must exceed height ${c.targetHeight}`);
-    assert.ok(c.domeCount >= 3 && c.domeCount <= 6, `domeCount ${c.domeCount} outside 3-6`);
-
-    for (const d of c.domes) {
-      const domeWidth = Math.min(d.rx, d.rz) * 2;
-      assert.ok(domeWidth >= d.peak * 0.5, `Dome width ${domeWidth} < 0.5 * height ${d.peak}`);
-    }
-
-    // Neighboring domes overlap their cluster partner so they read as one connected cloud
-    for (let i = 1; i < c.domes.length; i++) {
-      let overlapsAny = false;
-      const a = c.domes[i];
-      for (let j = 0; j < c.domes.length; j++) {
-        if (i === j) continue;
-        const b = c.domes[j];
-        const dist = Math.hypot(a.dx - b.dx, a.dz - b.dz);
-        if (dist < (a.rx + b.rx) * 0.95) {
-          overlapsAny = true;
-          break;
-        }
-      }
-      assert.ok(overlapsAny, `Dome ${i} in cluster (${c.gx},${c.gz}) did not overlap neighboring dome`);
-    }
-
-    const bbox = byClusterBBox.get(`${c.gx},${c.gz}`);
-    if (bbox && bbox.minX > -700 && bbox.maxX < 700 && bbox.minZ > -700 && bbox.maxZ < 700) {
-      const widthX = bbox.maxX - bbox.minX;
-      const widthZ = bbox.maxZ - bbox.minZ;
-      const avgWidth = 0.5 * (widthX + widthZ);
-      assert.ok(avgWidth > bbox.maxTop, `Rendered cluster avg width ${avgWidth} must exceed height ${bbox.maxTop}`);
-      assert.ok(bbox.maxTop <= 136, `Cluster height ${bbox.maxTop} exceeded 120-block dome ceiling`);
-    }
-  }
+  assert.ok(exposed > 500, `Expected volumetric surface voxels, got ${exposed}`);
+  assert.ok(minL < 0.45, `Expected soft shaded undersides < 0.45, got ${minL}`);
+  assert.ok(maxL > 0.85, `Expected crisp white sunlit tops > 0.85, got ${maxL}`);
 });
 
-test("Java implementation matches 4-block cubes, max LOD 4, #AECBEA/#DDEBFA/#FFFFFF palette, flat baseY, and wide domes", () => {
-  const renderer = fs.readFileSync("cloudscape/mc-shared-26/com/cloudscape/render/CloudRenderer.java", "utf8");
+test("Java source preserves exact cloud_reference.py constants, int overflow + >>> hashes, lighting, 4/8 LOD, and 700..2200 fog", () => {
   const mesher = fs.readFileSync("cloudscape/common/com/cloudscape/common/CloudMesher.java", "utf8");
+  const renderer = fs.readFileSync("cloudscape/mc-shared-26/com/cloudscape/render/CloudRenderer.java", "utf8");
   const engine = fs.readFileSync("cloudscape/common/com/cloudscape/common/CloudEngine.java", "utf8");
   const config = fs.readFileSync("cloudscape/fabric-26.4/src/main/java/com/cloudscape/fabric/FabricConfig.java", "utf8");
 
-  assert.ok(config.includes("cellSizeXZ = 4") && config.includes("cellSizeY = 4") && config.includes("layers = 51"));
-  assert.ok(mesher.includes("VOLUME_REGION_CELLS = 32") && mesher.includes("MAX_CLOUD_HEIGHT = 150f"));
-  assert.ok(!mesher.includes("undersideFloor") && mesher.includes("if (wy < baseY)"));
-  assert.ok(engine.includes("desiredLod") && !engine.includes("return 8;"));
-  assert.ok(renderer.includes("174f / 255f") && renderer.includes("203f / 255f") && renderer.includes("234f / 255f"));
-  assert.ok(renderer.includes("221f / 255f") && renderer.includes("235f / 255f") && renderer.includes("250f / 255f"));
-  assert.ok(renderer.includes("s.baseY - camYf"));
+  assert.ok(config.includes("cellSizeXZ = 4") && config.includes("cellSizeY = 4") && config.includes("layers = 60") && config.includes("cloudDistance = 2200f"));
+  assert.ok(mesher.includes("MAX_CLOUD_HEIGHT = 240f") && mesher.includes("CLUSTER_GRID = 320f") && mesher.includes("DEFAULT_SEED = 1234"));
+  assert.ok(mesher.includes(">>> 13") && mesher.includes(">>> 16") && mesher.includes("0.55f * sunlit + 0.30f * hn + 0.30f * (1f - ao)"));
+  assert.ok(mesher.includes("0.75f") && mesher.includes("14.0 * vnoise(worldX / 40.0, 0.0, worldZ / 40.0)"));
+  assert.ok(engine.includes("chebDist <= 4") && !engine.includes("return 4;"));
+  assert.ok(renderer.includes("174f / 255f") && renderer.includes("221f / 255f") && renderer.includes("700f"));
 });

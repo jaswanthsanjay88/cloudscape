@@ -52,14 +52,14 @@ public final class CloudEngine {
     private final ThreadLocal<CloudMesher> workerMeshers = ThreadLocal.withInitial(CloudMesher::new);
     private final ExecutorService mesherExecutor;
 
-    private long seed = 0x5CA1E5L;
+    private long seed = 1234L;
     private long revision;
     private float windBlocksX, windBlocksZ;
     private int offCellX, offCellZ;
     private int lastCamRX, lastCamRZ;
     private int inFlightBuilds;
-    private float sunX = 0f, sunY = 1f, sunZ = 0f;
-    private float lastRelightSunX = 0f, lastRelightSunY = 1f, lastRelightSunZ = 0f;
+    private float sunX = 0.3489f, sunY = 0.8473f, sunZ = 0.3987f;
+    private float lastRelightSunX = 0.3489f, lastRelightSunY = 0.8473f, lastRelightSunZ = 0.3987f;
     private boolean hasSunVector;
 
     public CloudEngine(MeshFactory factory) {
@@ -107,20 +107,23 @@ public final class CloudEngine {
         if (!volumetric) {
             return;
         }
-        // Keep grazing light above the horizon; at night follow the moon opposite the sun.
+        // Keep grazing light above the horizon; near zenith match reference noon sun (0.35, 0.85, 0.40).
         float lx = sy < -0.05f ? -sx : sx;
         float ly = sy < -0.05f ? Math.max(0.18f, -sy) : Math.max(0.08f, sy);
         float lz = sy < -0.05f ? -sz : sz;
-        // Tiny Z inclination prevents degenerate vertical-only shading at exact noon.
-        if (Math.abs(lx) < 0.08f && Math.abs(lz) < 0.08f) {
-            lz += 0.08f;
+        if (ly > 0.55f) {
+            float t = Math.min(1f, (ly - 0.55f) / 0.43f);
+            float noonMix = t * t * (3f - 2f * t);
+            lx = lx + (0.35f - lx) * noonMix;
+            ly = ly + (0.85f - ly) * noonMix;
+            lz = lz + (0.40f - lz) * noonMix;
         }
         float len = (float) Math.sqrt(lx * lx + ly * ly + lz * lz);
         if (len < 1e-4f) {
-            lx = 0f;
-            ly = 1f;
-            lz = 0.08f;
-            len = (float) Math.sqrt(ly * ly + lz * lz);
+            lx = 0.35f;
+            ly = 0.85f;
+            lz = 0.40f;
+            len = (float) Math.sqrt(lx * lx + ly * ly + lz * lz);
         }
         sunX = lx / len;
         sunY = ly / len;
@@ -285,26 +288,17 @@ public final class CloudEngine {
     }
 
     /**
-     * Selects LOD voxel step (1 = 4-block near, 2 = 8-block mid, 4 = 16-block far/horizon)
-     * with one-tile hysteresis so moving along a ring boundary does not pop or thrash while
-     * keeping 130+ FPS across the full 1536-block horizon.
+     * Selects 4-block cells (step 1) within ~600 blocks (chebDist <= 4) and
+     * 8-block cells (step 2) beyond 600 blocks with 1-tile hysteresis for 130+ FPS.
      */
     public static int desiredLod(int chebDist, int currentLod) {
         if (currentLod == 1) {
-            if (chebDist <= 3) return 1;
-            return chebDist <= 6 ? 2 : 4;
+            return chebDist <= 5 ? 1 : 2;
         }
         if (currentLod == 2) {
-            if (chebDist <= 1) return 1;
-            return chebDist <= 6 ? 2 : 4;
+            return chebDist <= 3 ? 1 : 2;
         }
-        if (currentLod == 4) {
-            if (chebDist <= 1) return 1;
-            return chebDist <= 4 ? 2 : 4;
-        }
-        if (chebDist <= 2) return 1;
-        if (chebDist <= 5) return 2;
-        return 4;
+        return chebDist <= 4 ? 1 : 2;
     }
 
     /** Rebuilds up to {@code budget} stale regions per call to spread the cost across frames. */
