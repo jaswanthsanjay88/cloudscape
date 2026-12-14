@@ -7,6 +7,7 @@ const javaFiles = [
   "cloudscape/common/com/cloudscape/common/CloudSettings.java",
   "cloudscape/mc-shared-26/com/cloudscape/render/CloudRenderer.java",
   "cloudscape/mc-shared-26/com/cloudscape/render/CloudOpaquePipeline.java",
+  "cloudscape/mc-shared-26/com/cloudscape/render/BufferMesh.java",
   "cloudscape/fabric-26.4/src/main/java/com/cloudscape/fabric/CloudscapeFabricClient.java",
   "cloudscape/fabric-26.4/src/main/java/com/cloudscape/fabric/FabricConfig.java",
 ];
@@ -37,13 +38,22 @@ for (const file of javaFiles) {
 }
 
 const mesherSrc = fs.readFileSync("cloudscape/common/com/cloudscape/common/CloudMesher.java", "utf8");
+const engineSrc = fs.readFileSync("cloudscape/common/com/cloudscape/common/CloudEngine.java", "utf8");
+const pipelineSrc = fs.readFileSync("cloudscape/mc-shared-26/com/cloudscape/render/CloudOpaquePipeline.java", "utf8");
 const rendererSrc = fs.readFileSync("cloudscape/mc-shared-26/com/cloudscape/render/CloudRenderer.java", "utf8");
 
-for (const sym of ["FACE_COUNT", "AO_LEVELS", "SHADE_LUT_SIZE", "buildVolumeRegion", "measureSkyCoverPercent"]) {
+for (const sym of ["buildVolumeRegion", "marchSunTransmittance", "EDGE_OPACITY", "CORE_OPACITY", "measureSkyCoverPercent"]) {
   assert(mesherSrc.includes(sym), `Missing ${sym} in CloudMesher.java`);
 }
-for (const sym of ["CloudMesher.SHADE_LUT_SIZE", "resolveRainLevel", "precomputeFaceColors", "shadeLutIndex"]) {
+for (const sym of ["VOLUME_FLOATS_PER_QUAD", "updateSunDirection", "SUN_RELIGHT_DOT_THRESHOLD"]) {
+  assert(engineSrc.includes(sym), `Missing ${sym} in CloudEngine.java`);
+}
+for (const sym of ["edgeDepthPrepass", "edgeTranslucent", "BlendFunction.TRANSLUCENT"]) {
+  assert(pipelineSrc.includes(sym), `Missing ${sym} in CloudOpaquePipeline.java`);
+}
+for (const sym of ["precomputePaletteStops", "putLitVertex", "resolveRainLevel", "edgeDepthPrepass", "edgeTranslucent"]) {
   assert(rendererSrc.includes(sym), `Missing ${sym} in CloudRenderer.java`);
 }
+assert(!rendererSrc.includes("worldBrightnessJitter"), "Per-cube jitter must be removed from CloudRenderer.java");
 
 console.log(`Verified ${javaFiles.length} Java source files cleanly.`);

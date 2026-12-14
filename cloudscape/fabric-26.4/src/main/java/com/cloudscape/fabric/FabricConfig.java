@@ -22,7 +22,8 @@ public final class FabricConfig {
         settings.baseY = 192;
         settings.cellSizeXZ = 4;
         settings.cellSizeY = 4;
-        settings.layers = 38;
+        settings.layers = 51;
+        settings.cloudDistance = 1536f;
         settings.alpha = 1f;
         try {
             if (Files.exists(file)) {

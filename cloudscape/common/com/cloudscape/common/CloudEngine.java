@@ -34,8 +34,13 @@ public final class CloudEngine {
         Mesh create();
     }
 
-    /** 13 floats per quad: 4 corners (x,y,z) + shade. */
+    /** 13 floats per quad for legacy 2D columns: 4 corners (x,y,z) + shade. */
     public static final int FLOATS_PER_QUAD = 13;
+    /** 18 floats per quad for volumetric clouds: 4 corners (x,y,z) + faceDir + opacity + 4 vertex lights. */
+    public static final int VOLUME_FLOATS_PER_QUAD = 18;
+
+    /** Dot-product threshold (~6 degrees) before triggering lazy off-thread sun relighting. */
+    private static final float SUN_RELIGHT_DOT_THRESHOLD = 0.9945f;
 
     public final CloudSettings settings = new CloudSettings();
 
@@ -53,6 +58,9 @@ public final class CloudEngine {
     private int offCellX, offCellZ;
     private int lastCamRX, lastCamRZ;
     private int inFlightBuilds;
+    private float sunX = 0f, sunY = 1f, sunZ = 0f;
+    private float lastRelightSunX = 0f, lastRelightSunY = 1f, lastRelightSunZ = 0f;
+    private boolean hasSunVector;
 
     public CloudEngine(MeshFactory factory) {
         this(factory, false);
@@ -87,6 +95,53 @@ public final class CloudEngine {
         revision++;
         for (Entry e : regions.values()) {
             e.dirty = true;
+        }
+    }
+
+    /**
+     * Updates the lighting vector from the active sun (or moon at night) and
+     * marks existing volumetric tiles dirty for lazy off-thread relighting only
+     * when the sun has moved noticeably (~6 degrees).
+     */
+    public void updateSunDirection(float sx, float sy, float sz) {
+        if (!volumetric) {
+            return;
+        }
+        // Keep grazing light above the horizon; at night follow the moon opposite the sun.
+        float lx = sy < -0.05f ? -sx : sx;
+        float ly = sy < -0.05f ? Math.max(0.18f, -sy) : Math.max(0.08f, sy);
+        float lz = sy < -0.05f ? -sz : sz;
+        // Tiny Z inclination prevents degenerate vertical-only shading at exact noon.
+        if (Math.abs(lx) < 0.08f && Math.abs(lz) < 0.08f) {
+            lz += 0.08f;
+        }
+        float len = (float) Math.sqrt(lx * lx + ly * ly + lz * lz);
+        if (len < 1e-4f) {
+            lx = 0f;
+            ly = 1f;
+            lz = 0.08f;
+            len = (float) Math.sqrt(ly * ly + lz * lz);
+        }
+        sunX = lx / len;
+        sunY = ly / len;
+        sunZ = lz / len;
+
+        if (!hasSunVector) {
+            lastRelightSunX = sunX;
+            lastRelightSunY = sunY;
+            lastRelightSunZ = sunZ;
+            hasSunVector = true;
+            return;
+        }
+        float dot = sunX * lastRelightSunX + sunY * lastRelightSunY + sunZ * lastRelightSunZ;
+        if (dot < SUN_RELIGHT_DOT_THRESHOLD) {
+            lastRelightSunX = sunX;
+            lastRelightSunY = sunY;
+            lastRelightSunZ = sunZ;
+            // Relight lazily off-thread without dropping existing meshes (no flash/pop).
+            for (Entry e : regions.values()) {
+                e.dirty = true;
+            }
         }
     }
 
@@ -230,27 +285,37 @@ public final class CloudEngine {
     }
 
     /**
-     * Selects LOD voxel step (1 = 4-block near, 2 = 8-block mid, 4 = 16-block far)
-     * with one-tile hysteresis so moving along a ring boundary does not thrash.
+     * Selects LOD voxel step (1 = 4-block near, 2 = 8-block mid, 4 = 16-block far,
+     * 8 = 32-block horizon) with one-tile hysteresis so moving along a ring boundary
+     * does not thrash while keeping distant horizon clouds lightweight at 130+ FPS.
      */
     public static int desiredLod(int chebDist, int currentLod) {
         if (currentLod == 1) {
             if (chebDist <= 3) return 1;
-            return chebDist <= 4 ? 2 : 4;
+            if (chebDist <= 4) return 2;
+            return chebDist <= 6 ? 4 : 8;
         }
         if (currentLod == 2) {
             if (chebDist <= 1) return 1;
             if (chebDist <= 5) return 2;
-            return 4;
+            return chebDist <= 6 ? 4 : 8;
         }
         if (currentLod == 4) {
             if (chebDist <= 1) return 1;
             if (chebDist <= 3) return 2;
-            return 4;
+            if (chebDist <= 7) return 4;
+            return 8;
+        }
+        if (currentLod == 8) {
+            if (chebDist <= 1) return 1;
+            if (chebDist <= 3) return 2;
+            if (chebDist <= 5) return 4;
+            return 8;
         }
         if (chebDist <= 2) return 1;
         if (chebDist <= 4) return 2;
-        return 4;
+        if (chebDist <= 6) return 4;
+        return 8;
     }
 
     /** Rebuilds up to {@code budget} stale regions per call to spread the cost across frames. */
@@ -273,7 +338,7 @@ public final class CloudEngine {
 
     private int rebuildVolumeSome(int budget) {
         int uploaded = 0;
-        int uploadCap = Math.max(4, budget * 2);
+        int uploadCap = Math.max(8, budget * 3);
         BuildResult result;
         while (uploaded < uploadCap && (result = completedBuilds.poll()) != null) {
             inFlightBuilds = Math.max(0, inFlightBuilds - 1);
@@ -289,15 +354,19 @@ public final class CloudEngine {
                 throw new IllegalStateException("Cloud region meshing failed for " + entry.rx + "," + entry.rz,
                         result.failure);
             }
-            entry.mesh.upload(result.quads, result.quads.length / FLOATS_PER_QUAD);
+            entry.mesh.upload(result.quads, result.quads.length / VOLUME_FLOATS_PER_QUAD);
             entry.builtOffX = 0;
             entry.builtOffZ = 0;
             entry.builtLod = result.lodStep;
-            entry.dirty = (entry.targetLod != result.lodStep);
+            entry.builtSunX = result.sunX;
+            entry.builtSunY = result.sunY;
+            entry.builtSunZ = result.sunZ;
+            float sunDot = entry.builtSunX * sunX + entry.builtSunY * sunY + entry.builtSunZ * sunZ;
+            entry.dirty = (entry.targetLod != result.lodStep) || (sunDot < SUN_RELIGHT_DOT_THRESHOLD);
             uploaded++;
         }
 
-        int maxInFlight = Math.max(8, budget * 4);
+        int maxInFlight = Math.max(16, budget * 6);
         if (inFlightBuilds >= maxInFlight) {
             return uploaded;
         }
@@ -324,7 +393,7 @@ public final class CloudEngine {
         }));
 
         int scheduled = 0;
-        int scheduleCap = Math.max(budget, 4);
+        int scheduleCap = Math.max(8, budget * 2);
         for (Entry entry : stale) {
             if (scheduled >= scheduleCap || inFlightBuilds >= maxInFlight) {
                 break;
@@ -334,18 +403,21 @@ public final class CloudEngine {
             int lodStep = entry.targetLod;
             long buildSeed = seed;
             long buildRevision = revision;
+            float sx = sunX;
+            float sy = sunY;
+            float sz = sunZ;
             CloudSettings buildSettings = copyVolumeSettings();
             mesherExecutor.execute(() -> {
                 try {
                     CloudMesher workerMesher = workerMeshers.get();
                     workerMesher.setSeed(buildSeed);
                     float[] quads = workerMesher.buildVolumeRegion(
-                            entry.rx, entry.rz, 0, 0, buildSettings, lodStep);
+                            entry.rx, entry.rz, 0, 0, buildSettings, lodStep, sx, sy, sz);
                     completedBuilds.add(new BuildResult(
-                            entry, lodStep, buildSeed, buildRevision, quads, null));
+                            entry, lodStep, buildSeed, buildRevision, sx, sy, sz, quads, null));
                 } catch (RuntimeException e) {
                     completedBuilds.add(new BuildResult(
-                            entry, lodStep, buildSeed, buildRevision, null, e));
+                            entry, lodStep, buildSeed, buildRevision, sx, sy, sz, null, e));
                 }
             });
             scheduled++;
@@ -364,10 +436,16 @@ public final class CloudEngine {
     }
 
     private void rebuild(Entry e) {
-        float[] quads = volumetric
-                ? mesher.buildVolumeRegion(e.rx, e.rz, 0, 0, settings, e.targetLod)
-                : mesher.buildRegion(e.rx, e.rz, offCellX, offCellZ, settings);
-        e.mesh.upload(quads, quads.length / FLOATS_PER_QUAD);
+        if (volumetric) {
+            float[] quads = mesher.buildVolumeRegion(e.rx, e.rz, 0, 0, settings, e.targetLod, sunX, sunY, sunZ);
+            e.mesh.upload(quads, quads.length / VOLUME_FLOATS_PER_QUAD);
+            e.builtSunX = sunX;
+            e.builtSunY = sunY;
+            e.builtSunZ = sunZ;
+        } else {
+            float[] quads = mesher.buildRegion(e.rx, e.rz, offCellX, offCellZ, settings);
+            e.mesh.upload(quads, quads.length / FLOATS_PER_QUAD);
+        }
         e.builtOffX = offCellX;
         e.builtOffZ = offCellZ;
         e.builtLod = e.targetLod;
@@ -384,6 +462,7 @@ public final class CloudEngine {
         int builtOffX = Integer.MIN_VALUE, builtOffZ = Integer.MIN_VALUE;
         int builtLod;
         int targetLod = 1;
+        float builtSunX, builtSunY = 1f, builtSunZ;
         boolean dirty = true;
         volatile boolean pending;
 
@@ -392,6 +471,10 @@ public final class CloudEngine {
             this.rz = rz;
             this.mesh = mesh;
         }
+
+        public int builtLod() {
+            return builtLod;
+        }
     }
 
     private static final class BuildResult {
@@ -399,15 +482,20 @@ public final class CloudEngine {
         final int lodStep;
         final long seed;
         final long revision;
+        final float sunX, sunY, sunZ;
         final float[] quads;
         final RuntimeException failure;
 
         BuildResult(Entry entry, int lodStep, long seed, long revision,
+                    float sunX, float sunY, float sunZ,
                     float[] quads, RuntimeException failure) {
             this.entry = entry;
             this.lodStep = lodStep;
             this.seed = seed;
             this.revision = revision;
+            this.sunX = sunX;
+            this.sunY = sunY;
+            this.sunZ = sunZ;
             this.quads = quads;
             this.failure = failure;
         }

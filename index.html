@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Cloudscape — Volumetric Cloud Preview</title>
+  <title>Cloudscape — Volumetric Shading Preview</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -19,35 +19,49 @@
       top: 16px;
       left: 16px;
       display: flex;
-      gap: 8px;
-      background: rgba(15, 23, 42, 0.55);
+      flex-wrap: wrap;
+      gap: 6px;
+      background: rgba(15, 23, 42, 0.62);
       backdrop-filter: blur(8px);
       padding: 6px;
       border-radius: 8px;
       border: 1px solid rgba(255, 255, 255, 0.16);
+      z-index: 2;
+    }
+    .sep {
+      width: 1px;
+      background: rgba(255, 255, 255, 0.22);
+      margin: 2px 2px;
     }
     button {
       border: 0;
-      padding: 7px 12px;
+      padding: 6px 11px;
       border-radius: 6px;
       font-size: 13px;
       font-weight: 600;
       color: #f8fbff;
-      background: rgba(255, 255, 255, 0.1);
+      background: rgba(255, 255, 255, 0.12);
       cursor: pointer;
     }
     button.active {
-      background: #f8fbff;
+      background: #ffffff;
       color: #0f172a;
     }
   </style>
 </head>
 <body>
-  <canvas id="view"></canvas>
-  <div class="controls">
-    <button id="btn-ground" class="active">Ground</button>
-    <button id="btn-side">Side</button>
-    <button id="btn-above">Above</button>
+  <canvas id="view" data-testid="cloud-canvas"></canvas>
+  <div class="controls" role="toolbar" aria-label="Camera, time, and shading preview">
+    <button id="btn-ground" type="button" class="active">Ground</button>
+    <button id="btn-side" type="button">Cloud Height</button>
+    <button id="btn-horizon" type="button">Wide Horizon</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button id="btn-day" type="button" class="active">Day</button>
+    <button id="btn-sunset" type="button">Sunset</button>
+    <button id="btn-night" type="button">Night</button>
+    <span class="sep" aria-hidden="true"></span>
+    <button id="btn-before" type="button">Before</button>
+    <button id="btn-after" type="button" class="active">After</button>
   </div>
   <script>
     const SEED = 0x5CA1E5n;
@@ -55,9 +69,83 @@
     const MAX_H = 150;
     const GRID = 148;
     const REACH = 145;
-    const MAX_R_SQ = 1.32 * 1.32;
+    const MAX_R = 1.32;
+    const MAX_R_SQ = MAX_R * MAX_R;
     const MIN_R_SQ = 0.50;
+    const FOG_END = 1536;
+    const FOG_START = FOG_END * 0.48;
 
+    const RAY_DIST = [5, 11, 19, 29, 42, 58, 78];
+    const RAY_WEIGHT = [0.26, 0.32, 0.40, 0.48, 0.56, 0.64, 0.72];
+    const SUN_EXTINCTION_K = 1.05;
+    const MERGE_TOL = 0.018;
+    const EDGE_EPS = 0.002;
+
+    const TIME_PRESETS = {
+      day: {
+        sunDir: norm3([0.02, 0.56, 0.83]),
+        celestialDir: norm3([0.02, 0.46, 0.89]),
+        celestialSize: 0.105,
+        celestialGlow: 0.95,
+        isMoon: false,
+        skyTop: [0.35, 0.58, 0.96],
+        skyMid: [0.56, 0.75, 0.99],
+        skyHor: [0.85, 0.93, 1.00],
+        fogCol: [0.85, 0.93, 1.00],
+        groundNear: [0.68, 0.52, 0.39],
+        groundFar: [0.82, 0.89, 0.97],
+        shadow: [183 / 255, 203 / 255, 234 / 255], // #B7CBEA
+        mid: [227 / 255, 238 / 255, 252 / 255],    // #E3EEFC
+        sunlit: [1, 1, 1],                         // #FFFFFF
+      },
+      sunset: {
+        sunDir: norm3([0.06, 0.16, 0.985]),
+        celestialDir: norm3([0.06, 0.12, 0.991]),
+        celestialSize: 0.10,
+        celestialGlow: 1.35,
+        isMoon: false,
+        skyTop: [0.31, 0.51, 0.84],
+        skyMid: [0.58, 0.66, 0.85],
+        skyHor: [0.95, 0.75, 0.53],
+        fogCol: [0.93, 0.74, 0.55],
+        groundNear: [0.55, 0.45, 0.31],
+        groundFar: [0.92, 0.73, 0.53],
+        shadow: [0.58, 0.62, 0.81],
+        mid: [0.79, 0.81, 0.91],
+        sunlit: [1.00, 0.86, 0.68],
+      },
+      night: {
+        sunDir: norm3([-0.16, 0.36, 0.919]),
+        celestialDir: norm3([-0.16, 0.25, 0.955]),
+        celestialSize: 0.085,
+        celestialGlow: 0.45,
+        isMoon: true,
+        skyTop: [0.025, 0.04, 0.08],
+        skyMid: [0.05, 0.08, 0.14],
+        skyHor: [0.11, 0.14, 0.22],
+        fogCol: [0.11, 0.14, 0.22],
+        groundNear: [0.16, 0.16, 0.17],
+        groundFar: [0.11, 0.14, 0.22],
+        shadow: [0.098, 0.125, 0.184],
+        mid: [0.176, 0.216, 0.298],
+        sunlit: [0.360, 0.416, 0.545],
+      },
+    };
+
+    const BEFORE_FACE = [
+      [1, 1, 1],
+      [193 / 255, 210 / 255, 231 / 255],
+      [1, 1, 1],
+      [223 / 255, 235 / 255, 253 / 255],
+      [242 / 255, 247 / 255, 255 / 255],
+      [1, 1, 1],
+    ];
+    const FACE_NORM = [[0,1,0],[0,-1,0],[1,0,0],[-1,0,0],[0,0,1],[0,0,-1]];
+
+    function norm3(v) {
+      const l = Math.hypot(v[0], v[1], v[2]) || 1;
+      return [v[0] / l, v[1] / l, v[2] / l];
+    }
     function imul64(a, b) { return BigInt.asUintN(64, a * b); }
     function random3(x, y, z) {
       let h = BigInt.asUintN(64, SEED ^ imul64(BigInt(x), 0x9E3779B97F4A7C15n)
@@ -70,6 +158,9 @@
     }
     const fade = t => t * t * t * (t * (t * 6 - 15) + 10);
     const lerp = (a, b, t) => a + (b - a) * t;
+    const clamp01 = v => v < 0 ? 0 : (v > 1 ? 1 : v);
+    const smoothstep = (e0, e1, v) => { const t = clamp01((v - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
+
     function valueNoise3(x, y, z) {
       const x0 = Math.floor(x), y0 = Math.floor(y), z0 = Math.floor(z);
       const fx = fade(x - x0), fy = fade(y - y0), fz = fade(z - z0);
@@ -82,7 +173,16 @@
     function radiusScale3D(wx, wy, wz) {
       const n1 = valueNoise3(wx / 26, wy / 22, wz / 26);
       const n2 = valueNoise3(wx / 12 + 17.3, wy / 11 - 9.1, wz / 12 + 23.7);
-      return 1 + 0.27 * ((n1 * 0.65 + n2 * 0.35 - 0.5) * 2);
+      const combined = (n1 * 0.65 + n2 * 0.35 - 0.5) * 2.0;
+      return 1.0 + 0.27 * combined;
+    }
+    function legacyCubeJitter(ix, iy, iz) {
+      let h = (Math.imul(ix, 0x27D4EB2D) ^ Math.imul(iy, 0x165667B1) ^ Math.imul(iz, 0x9E3779B9)) | 0;
+      h ^= h >>> 15;
+      h = Math.imul(h, 0x85EBCA6B);
+      h ^= h >>> 13;
+      const u = ((h & 0xFFFF) / 32767.5) - 1;
+      return 1 + 0.03 * u;
     }
 
     function gather(minX, maxX, minZ, maxZ) {
@@ -99,203 +199,816 @@
           const cx = (gx + 0.15 + 0.70 * rng()) * GRID;
           const cz = (gz + 0.15 + 0.70 * rng()) * GRID;
           if (cx + REACH < minX || cx - REACH > maxX || cz + REACH < minZ || cz - REACH > maxZ) continue;
-          const isTower = rng() > 0.36;
-          const sXZ = isTower ? lerp(0.92, 1.20, rng()) : lerp(0.66, 0.94, rng());
-          const sY  = isTower ? lerp(0.95, 1.30, rng()) : lerp(0.55, 0.84, rng());
-          const bC = isTower ? 4 + Math.floor(rng() * 3) : 3 + Math.floor(rng() * 3);
-          const mC = isTower ? 5 + Math.floor(rng() * 4) : 3 + Math.floor(rng() * 3);
-          const tC = isTower ? 4 + Math.floor(rng() * 3) : 2 + Math.floor(rng() * 3);
-          const add = (ex, ey, ez, rx, ry, rz) => {
+          const add = (ex, ey, ez, rx, ry, rz, isPuff) => {
             const top = BASE_Y + MAX_H - 4;
-            if (ey + ry * 1.32 > top) ey = Math.max(BASE_Y + 8, top - ry * 1.32);
-            out.push({ ex, ey, ez, rx, ry, rz, irx: 1 / rx, iry: 1 / ry, irz: 1 / rz });
+            if (ey + ry * MAX_R > top) ey = Math.max(BASE_Y + 8, top - ry * MAX_R);
+            if (ex + rx * MAX_R < minX || ex - rx * MAX_R > maxX || ez + rz * MAX_R < minZ || ez - rz * MAX_R > maxZ) return;
+            out.push({ ex, ey, ez, rx, ry, rz, irx: 1 / rx, iry: 1 / ry, irz: 1 / rz, isPuff });
           };
-          for (let i = 0; i < bC; i++) {
-            const a = (i / bC) * Math.PI * 2 + (rng() - 0.5) * 0.85;
-            const d = (i === 0 ? rng() * 12 : lerp(18, 42, rng())) * sXZ;
-            add(cx + Math.cos(a) * d, BASE_Y + lerp(2, 12, rng()), cz + Math.sin(a) * d,
-              lerp(26, 38, rng()) * sXZ, lerp(18, 28, rng()) * sY, lerp(26, 38, rng()) * sXZ);
+          const isTower = rng() > 0.34;
+          const scaleXZ = isTower ? lerp(0.98, 1.24, rng()) : lerp(0.68, 0.94, rng());
+          const scaleY = isTower ? lerp(1.08, 1.42, rng()) : lerp(0.56, 0.86, rng());
+          const baseCount = isTower ? (4 + Math.floor(rng() * 3)) : (3 + Math.floor(rng() * 3));
+          const midCount = isTower ? (5 + Math.floor(rng() * 4)) : (3 + Math.floor(rng() * 3));
+          const topCount = isTower ? (4 + Math.floor(rng() * 3)) : (2 + Math.floor(rng() * 3));
+          for (let i = 0; i < baseCount; i++) {
+            const angle = (i / baseCount) * Math.PI * 2 + (rng() - 0.5) * 0.85;
+            const dist = (i === 0 ? rng() * 12 : lerp(18, 42, rng())) * scaleXZ;
+            add(cx + Math.cos(angle) * dist, BASE_Y + lerp(2, 12, rng()), cz + Math.sin(angle) * dist,
+              lerp(26, 38, rng()) * scaleXZ, lerp(18, 28, rng()) * scaleY, lerp(26, 38, rng()) * scaleXZ, false);
           }
-          for (let i = 0; i < mC; i++) {
-            const a = (i / mC) * Math.PI * 2 + (rng() - 0.5);
-            const d = lerp(10, 40, rng()) * sXZ;
-            add(cx + Math.cos(a) * d, BASE_Y + lerp(20, 52, rng()) * sY, cz + Math.sin(a) * d,
-              lerp(18, 30, rng()) * sXZ, lerp(18, 28, rng()) * sY, lerp(18, 30, rng()) * sXZ);
+          for (let i = 0; i < midCount; i++) {
+            const angle = (i / midCount) * Math.PI * 2 + (rng() - 0.5) * 1.0;
+            const dist = lerp(10, 40, rng()) * scaleXZ;
+            add(cx + Math.cos(angle) * dist, BASE_Y + lerp(20, 52, rng()) * scaleY, cz + Math.sin(angle) * dist,
+              lerp(18, 30, rng()) * scaleXZ, lerp(18, 28, rng()) * scaleY, lerp(18, 30, rng()) * scaleXZ, false);
           }
-          const turC = isTower ? 2 + Math.floor(rng() * 2) : 1 + Math.floor(rng() * 2);
-          const tur = [];
-          for (let t = 0; t < turC; t++) {
-            const a = (t / turC) * Math.PI * 2 + rng() * 1.4;
-            const d = (t === 0 ? rng() * 14 : lerp(18, 34, rng())) * sXZ;
-            tur.push({ x: cx + Math.cos(a) * d, z: cz + Math.sin(a) * d, b: t === 0 ? 1 : lerp(0.65, 0.90, rng()) });
+          const turretCount = isTower ? (2 + Math.floor(rng() * 2)) : (1 + Math.floor(rng() * 2));
+          const tx = [], tz = [], tb = [];
+          for (let t = 0; t < turretCount; t++) {
+            const a = (t / turretCount) * Math.PI * 2 + rng() * 1.4;
+            const d = (t === 0 ? rng() * 14 : lerp(18, 34, rng())) * scaleXZ;
+            tx.push(cx + Math.cos(a) * d); tz.push(cz + Math.sin(a) * d);
+            tb.push(t === 0 ? 1.0 : lerp(0.65, 0.90, rng()));
           }
-          const tiers = Math.max(1, Math.ceil(tC / turC));
-          for (let i = 0; i < tC; i++) {
-            const tr = tur[i % turC], tier = Math.floor(i / turC) / tiers;
-            const a = rng() * Math.PI * 2, d = lerp(0, 14 * (1 - 0.35 * tier), rng()) * sXZ;
-            add(tr.x + Math.cos(a) * d, BASE_Y + lerp(44, 94, tier * 0.65 + rng() * 0.35) * sY * tr.b, tr.z + Math.sin(a) * d,
-              lerp(12, 22, rng()) * sXZ * (1 - 0.22 * tier), lerp(12, 22, rng()) * sY * (1 - 0.15 * tier), lerp(12, 22, rng()) * sXZ * (1 - 0.22 * tier));
+          const tiers = Math.max(1, Math.floor((topCount + turretCount - 1) / turretCount));
+          for (let i = 0; i < topCount; i++) {
+            const t = i % turretCount;
+            const tier = Math.floor(i / turretCount) / tiers;
+            const a = rng() * Math.PI * 2;
+            const d = lerp(0, 14 * (1 - 0.35 * tier), rng()) * scaleXZ;
+            const rx = lerp(13, 23, rng()) * scaleXZ * (1 - 0.20 * tier);
+            const rz = lerp(13, 23, rng()) * scaleXZ * (1 - 0.20 * tier);
+            const ry = lerp(13, 23, rng()) * scaleY * (1 - 0.14 * tier);
+            add(tx[t] + Math.cos(a) * d, BASE_Y + lerp(44, 94, tier * 0.65 + rng() * 0.35) * scaleY * tb[t],
+              tz[t] + Math.sin(a) * d, rx, ry, rz, false);
           }
-          const pC = 2 + Math.floor(rng() * 3);
-          for (let i = 0; i < pC; i++) {
-            const a = rng() * Math.PI * 2, hi = i === 0 && rng() > 0.45;
-            const d = (hi ? lerp(28, 52, rng()) : lerp(54, 84, rng())) * sXZ;
-            add(cx + Math.cos(a) * d, BASE_Y + (hi ? lerp(55, 95, rng()) : lerp(6, 36, rng())) * sY, cz + Math.sin(a) * d,
-              lerp(6, 12, rng()), lerp(6, 11, rng()), lerp(6, 12, rng()));
+          const puffCount = 3 + Math.floor(rng() * 3);
+          for (let i = 0; i < puffCount; i++) {
+            const a = rng() * Math.PI * 2;
+            const hp = i <= 1 && rng() > 0.38;
+            const dist = (hp ? lerp(18, 48, rng()) : lerp(52, 82, rng())) * scaleXZ;
+            add(cx + Math.cos(a) * dist, hp ? BASE_Y + lerp(64, 102, rng()) * scaleY : BASE_Y + lerp(6, 36, rng()) * scaleY,
+              cz + Math.sin(a) * dist, lerp(6, 12, rng()), lerp(6, 11, rng()), lerp(6, 12, rng()), true);
           }
         }
       }
       return out;
     }
 
-    function isFilled(wx, wy, wz, ells) {
-      if (wy < BASE_Y) return false;
-      let ev = false, rSq = 1;
+    function evaluatePoint(wx, wy, wz, ells) {
+      if (wy < BASE_Y) return 0;
+      let ev = false, rSq = 1, res = 0;
       for (let i = 0; i < ells.length; i++) {
         const e = ells[i];
         const dx = (wx - e.ex) * e.irx, dy = (wy - e.ey) * e.iry, dz = (wz - e.ez) * e.irz;
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > MAX_R_SQ) continue;
-        if (d2 < MIN_R_SQ) return true;
+        if (d2 < MIN_R_SQ) { if (!e.isPuff) return 2; res = 1; continue; }
         if (!ev) { const rs = radiusScale3D(wx, wy, wz); rSq = rs * rs; ev = true; }
-        if (d2 <= rSq) return true;
+        if (d2 <= rSq) { if (!e.isPuff) return 2; res = 1; }
       }
-      return false;
+      return res;
     }
 
-    // Build centered voxel volume (512x150x512 at 8-block preview voxels)
-    const STEP = 8;
-    const NX = 64, NY = 19, NZ = 64;
-    const HALF = (NX * STEP) / 2;
-    const ells = gather(-HALF, HALF, -HALF, HALF);
-    const occ = new Uint8Array(NX * NY * NZ);
-    const idx = (x, y, z) => (y * NZ + z) * NX + x;
-    for (let z = 0; z < NZ; z++) {
-      const wz = -HALF + (z + 0.5) * STEP;
-      for (let x = 0; x < NX; x++) {
-        const wx = -HALF + (x + 0.5) * STEP;
-        for (let y = 0; y < NY; y++) {
-          const wy = BASE_Y + (y + 0.5) * STEP;
-          if (isFilled(wx, wy, wz, ells)) occ[idx(x, y, z)] = 1;
+    // Build tile geometry once and cache occupancy per tile so time switches only relight.
+    const TILE_SIZE = 128;
+    const TILE_R = 11;
+    const tileCache = [];
+
+    function buildTileGeometry() {
+      if (tileCache.length) return;
+      for (let rz = -2; rz <= TILE_R; rz++) {
+        for (let rx = -TILE_R; rx <= TILE_R; rx++) {
+          const tcx = rx * TILE_SIZE + 64, tcz = rz * TILE_SIZE + 64;
+          if (tcx * tcx + tcz * tcz > (FOG_END + 96) * (FOG_END + 96)) continue;
+          const cheb = Math.max(Math.abs(rx), Math.abs(rz));
+          const step = cheb <= 1 ? 4 : (cheb <= 3 ? 8 : (cheb <= 5 ? 16 : 32));
+          const stepCells = step / 4;
+          const n = TILE_SIZE / step;
+          const pad = 2;
+          const w = n + pad * 2;
+          const ny = Math.ceil(MAX_H / step);
+          const ox = rx * TILE_SIZE, oz = rz * TILE_SIZE;
+          const ells = gather(ox - pad * step, ox + (n + pad) * step, oz - pad * step, oz + (n + pad) * step);
+          if (!ells.length) continue;
+
+          const occ = new Uint8Array(w * w * ny);
+          const colMin = new Int32Array(w * w).fill(ny);
+          const colMax = new Int32Array(w * w).fill(-1);
+          const idx = (x, y, z) => (y * w + z) * w + x;
+          let any = false;
+
+          for (let z = -pad; z < n + pad; z++) {
+            const wz = oz + (z + 0.5) * step;
+            const gz = z + pad;
+            for (let x = -pad; x < n + pad; x++) {
+              const wx = ox + (x + 0.5) * step;
+              const gx = x + pad;
+              let maxY = -1;
+              for (let i = 0; i < ells.length; i++) {
+                const e = ells[i];
+                const dx = (wx - e.ex) * e.irx, dz = (wz - e.ez) * e.irz;
+                if (dx * dx + dz * dz <= MAX_R_SQ) {
+                  const top = e.ey + e.ry * MAX_R;
+                  if (top > maxY) maxY = top;
+                }
+              }
+              if (maxY < BASE_Y) continue;
+              const topL = Math.min(ny, Math.ceil((maxY - BASE_Y) / step));
+              const cIdx = gz * w + gx;
+              for (let y = 0; y < topL; y++) {
+                const wy = BASE_Y + (y + 0.5) * step;
+                const k = evaluatePoint(wx, wy, wz, ells);
+                if (k) {
+                  occ[idx(gx, y, gz)] = k;
+                  if (y < colMin[cIdx]) colMin[cIdx] = y;
+                  if (y > colMax[cIdx]) colMax[cIdx] = y;
+                  if (x >= 0 && x < n && z >= 0 && z < n) any = true;
+                }
+              }
+            }
+          }
+          if (!any) continue;
+          tileCache.push({ ox, oz, step, stepCells, n, pad, w, ny, occ, colMin, colMax });
         }
       }
     }
 
-    const PAL = {
-      top: [248, 251, 255],
-      sun: [228, 240, 255],
-      shade: [197, 219, 248],
-      bot: [175, 200, 238],
-    };
-
     const canvas = document.getElementById("view");
-    const ctx = canvas.getContext("2d");
-    let mode = "ground";
+    const gl = canvas.getContext("webgl2", { antialias: true, alpha: false, preserveDrawingBuffer: true });
 
-    function setMode(next) {
-      mode = next;
-      document.querySelectorAll("button").forEach(b => b.classList.remove("active"));
-      document.getElementById("btn-" + next).classList.add("active");
-      draw();
-    }
-    document.getElementById("btn-ground").onclick = () => setMode("ground");
-    document.getElementById("btn-side").onclick = () => setMode("side");
-    document.getElementById("btn-above").onclick = () => setMode("above");
-
-    function draw() {
-      const w = canvas.width = window.innerWidth * devicePixelRatio;
-      const h = canvas.height = window.innerHeight * devicePixelRatio;
-      const grad = ctx.createLinearGradient(0, 0, 0, h);
-      if (mode === "above") {
-        grad.addColorStop(0, "#4b7be0");
-        grad.addColorStop(1, "#9cc2fb");
-      } else {
-        grad.addColorStop(0, "#6396f2");
-        grad.addColorStop(1, "#bcd7ff");
+    const VS_CLOUD = `#version 300 es
+      layout(location = 0) in vec3 aPos;
+      layout(location = 1) in vec4 aCol;
+      uniform mat4 uViewProj;
+      uniform vec3 uCamPos;
+      out vec4 vCol;
+      out float vDistXZ;
+      void main() {
+        vec3 rel = aPos - uCamPos;
+        vDistXZ = length(rel.xz);
+        vCol = aCol;
+        gl_Position = uViewProj * vec4(rel, 1.0);
       }
-      ctx.fillStyle = grad;
-      ctx.fillRect(0, 0, w, h);
+    `;
+    const FS_CLOUD = `#version 300 es
+      precision highp float;
+      in vec4 vCol;
+      in float vDistXZ;
+      uniform vec3 uFogCol;
+      uniform float uFogStart;
+      uniform float uFogEnd;
+      uniform int uIsEdge;
+      out vec4 outCol;
+      void main() {
+        float t = clamp((vDistXZ - uFogStart) / max(1.0, uFogEnd - uFogStart), 0.0, 1.0);
+        float fog = t * t * (3.0 - 2.0 * t);
+        vec3 rgb = mix(vCol.rgb, uFogCol, fog);
+        float a = uIsEdge == 1 ? vCol.a * (1.0 - fog * 0.92) : vCol.a;
+        outCol = vec4(rgb, a);
+      }
+    `;
+    const VS_BG = `#version 300 es
+      layout(location = 0) in vec2 aPos;
+      uniform mat4 uInvViewProj;
+      out vec2 vUv;
+      out vec3 vRayDir;
+      void main() {
+        vUv = aPos * 0.5 + 0.5;
+        vec4 farPt = uInvViewProj * vec4(aPos, 1.0, 1.0);
+        vRayDir = normalize(farPt.xyz / farPt.w);
+        gl_Position = vec4(aPos, 1.0, 1.0);
+      }
+    `;
+    const FS_BG = `#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      in vec3 vRayDir;
+      uniform vec3 uSkyTop;
+      uniform vec3 uSkyMid;
+      uniform vec3 uSkyHor;
+      uniform vec3 uGroundNear;
+      uniform vec3 uGroundFar;
+      uniform vec3 uCelDir;
+      uniform float uCelSize;
+      uniform float uCelGlow;
+      uniform int uIsMoon;
+      uniform int uShowGround;
+      out vec4 outCol;
+      void main() {
+        vec3 d = normalize(vRayDir);
+        float elev = d.y;
+        vec3 col;
+        if (uShowGround == 1 && elev < 0.0) {
+          float g = clamp(-elev / 0.36, 0.0, 1.0);
+          float mist = smoothstep(0.0, 0.18, g);
+          col = mix(uSkyHor, mix(uGroundFar, uGroundNear, smoothstep(0.22, 0.95, g)), mist);
+        } else {
+          float s = clamp(elev / 0.65, 0.0, 1.0);
+          col = s < 0.38 ? mix(uSkyHor, uSkyMid, s / 0.38) : mix(uSkyMid, uSkyTop, (s - 0.38) / 0.62);
+          // Warm horizon glow around sun at sunset / day
+          float sunAlign = max(0.0, dot(d, uCelDir));
+          if (uIsMoon == 0) {
+            float glow = pow(sunAlign, 6.0) * 0.45 * uCelGlow + pow(sunAlign, 24.0) * 0.35 * uCelGlow;
+            vec3 glowCol = mix(vec3(1.0, 0.98, 0.92), vec3(1.0, 0.78, 0.48), clamp(uCelGlow - 0.8, 0.0, 1.0));
+            col += glowCol * glow * (1.0 - smoothstep(0.35, 0.9, elev));
+          } else {
+            // Subtle night star speckles above horizon
+            vec2 st = floor(vec2(atan(d.x, d.z) * 160.0, d.y * 220.0));
+            float h = fract(sin(dot(st, vec2(12.9898, 78.233))) * 43758.5453);
+            if (h > 0.9965 && elev > 0.05) {
+              col += vec3(0.45, 0.52, 0.68) * smoothstep(0.05, 0.25, elev);
+            }
+          }
+          // Iconic Minecraft square Sun / Moon projected onto celestial tangent basis
+          if (dot(d, uCelDir) > 0.2) {
+            vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), uCelDir));
+            vec3 up = cross(uCelDir, right);
+            float ux = dot(d, right);
+            float uy = dot(d, up);
+            float box = max(abs(ux), abs(uy));
+            if (box < uCelSize) {
+              col = uIsMoon == 1 ? vec3(0.84, 0.88, 0.97) : vec3(1.0, 0.99, 0.93);
+            } else if (box < uCelSize * 1.45) {
+              float halo = 1.0 - smoothstep(uCelSize, uCelSize * 1.45, box);
+              vec3 haloCol = uIsMoon == 1 ? vec3(0.45, 0.52, 0.68) : vec3(1.0, 0.94, 0.78);
+              col = mix(col, haloCol, halo * (uIsMoon == 1 ? 0.30 : 0.45));
+            }
+          }
+        }
+        outCol = vec4(col, 1.0);
+      }
+    `;
 
-      const cam = mode === "ground"
-        ? { x: 0, y: 80, z: -260, pitch: -0.22, yaw: 0.35 }
-        : mode === "side"
-        ? { x: -290, y: 245, z: -260, pitch: 0.02, yaw: 0.72 }
-        : { x: 0, y: 520, z: -220, pitch: 0.78, yaw: 0.35 };
+    function compile(type, src) {
+      const sh = gl.createShader(type);
+      gl.shaderSource(sh, src);
+      gl.compileShader(sh);
+      return sh;
+    }
+    function link(vs, fs) {
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl.VERTEX_SHADER, vs));
+      gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fs));
+      gl.linkProgram(p);
+      return p;
+    }
+    const progCloud = link(VS_CLOUD, FS_CLOUD);
+    const progBg = link(VS_BG, FS_BG);
 
-      const cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
-      const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
-      const fov = Math.min(w, h) * 0.92;
+    function makeVao(floats) {
+      const vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(floats), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 28, 0);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 28, 12);
+      gl.bindVertexArray(null);
+      return { vao, count: floats.length / 7 };
+    }
 
-      const quads = [];
-      const isOcc = (x, y, z) => x >= 0 && x < NX && y >= 0 && y < NY && z >= 0 && z < NZ && occ[idx(x, y, z)] === 1;
-      const project = (vx, vy, vz) => {
-        const dx = vx - cam.x, dy = vy - cam.y, dz = vz - cam.z;
-        const rx = dx * cy - dz * sy;
-        const rz1 = dx * sy + dz * cy;
-        const ry = dy * cp - rz1 * sp;
-        const rz = dy * sp + rz1 * cp;
-        if (rz < 8) return null;
-        return [w * 0.5 + (rx / rz) * fov, h * 0.5 - (ry / rz) * fov, rz];
+    const bgVao = gl.createVertexArray();
+    gl.bindVertexArray(bgVao);
+    const bgBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, bgBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
+    gl.bindVertexArray(null);
+
+    const meshCache = {};
+    let beforeVaoCache = null;
+
+    function buildBeforeMesh() {
+      if (beforeVaoCache) return beforeVaoCache;
+      buildTileGeometry();
+      const verts = [];
+      for (const tile of tileCache) {
+        const { ox, oz, step, n, pad, w, ny, occ } = tile;
+        const idx = (x, y, z) => (y * w + z) * w + x;
+        const isO = (xx, yy, zz) => xx >= 0 && xx < w && zz >= 0 && zz < w && yy >= 0 && yy < ny && occ[idx(xx, yy, zz)] !== 0;
+        const emit = (pts, fIdx, cx, cy, cz) => {
+          const jit = legacyCubeJitter(Math.floor(cx / 4), Math.floor(cy / 4), Math.floor(cz / 4));
+          const fc = BEFORE_FACE[fIdx];
+          const r = clamp01(fc[0] * jit), g = clamp01(fc[1] * jit), b = clamp01(fc[2] * jit);
+          for (const p of [pts[0], pts[1], pts[2], pts[0], pts[2], pts[3]]) {
+            verts.push(p[0], p[1], p[2], r, g, b, 1);
+          }
+        };
+        for (let y = 0; y < ny; y++) {
+          const y0 = BASE_Y + y * step, y1 = y0 + step, cy = (y0 + y1) * 0.5;
+          for (let z = 0; z < n; z++) {
+            const z0 = oz + z * step, z1 = z0 + step, cz = (z0 + z1) * 0.5, gz = z + pad;
+            for (let x = 0; x < n; x++) {
+              const gx = x + pad;
+              if (!occ[idx(gx, y, gz)]) continue;
+              const x0 = ox + x * step, x1 = x0 + step, cx = (x0 + x1) * 0.5;
+              if (!isO(gx, y + 1, gz)) emit([[x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1]], 0, cx, cy, cz);
+              if (!isO(gx, y - 1, gz)) emit([[x0,y0,z0],[x0,y0,z1],[x1,y0,z1],[x1,y0,z0]], 1, cx, cy, cz);
+              if (!isO(gx + 1, y, gz)) emit([[x1,y0,z0],[x1,y0,z1],[x1,y1,z1],[x1,y1,z0]], 2, cx, cy, cz);
+              if (!isO(gx - 1, y, gz)) emit([[x0,y0,z0],[x0,y1,z0],[x0,y1,z1],[x0,y0,z1]], 3, cx, cy, cz);
+              if (!isO(gx, y, gz + 1)) emit([[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]], 4, cx, cy, cz);
+              if (!isO(gx, y, gz - 1)) emit([[x0,y0,z0],[x0,y1,z0],[x1,y1,z0],[x1,y0,z0]], 5, cx, cy, cz);
+            }
+          }
+        }
+      }
+      beforeVaoCache = makeVao(verts);
+      return beforeVaoCache;
+    }
+
+    function getMeshesForTime(timeKey) {
+      if (meshCache[timeKey]) return meshCache[timeKey];
+      buildTileGeometry();
+      const preset = TIME_PRESETS[timeKey];
+      const SUN_DIR = preset.sunDir;
+      const dirBias = FACE_NORM.map(([nx, ny, nz]) => 0.945 + 0.055 * (0.5 + 0.5 * (nx * SUN_DIR[0] + ny * SUN_DIR[1] + nz * SUN_DIR[2])));
+
+      const coreVerts = [];
+      const edgeVerts = [];
+
+      const pushGreedyQuad = (dst, pts, lts, fIdx, op) => {
+        const bias = dirBias[fIdx];
+        const tris = [pts[0], pts[1], pts[2], pts[0], pts[2], pts[3]];
+        const lTris = [lts[0], lts[1], lts[2], lts[0], lts[2], lts[3]];
+        for (let i = 0; i < 6; i++) {
+          const p = tris[i], l = clamp01(lTris[i]);
+          let r, g, b;
+          if (l <= 0.5) {
+            const t = l * 2;
+            r = lerp(preset.shadow[0], preset.mid[0], t) * bias;
+            g = lerp(preset.shadow[1], preset.mid[1], t) * bias;
+            b = lerp(preset.shadow[2], preset.mid[2], t) * bias;
+          } else {
+            const t = (l - 0.5) * 2;
+            r = lerp(preset.mid[0], preset.sunlit[0], t) * bias;
+            g = lerp(preset.mid[1], preset.sunlit[1], t) * bias;
+            b = lerp(preset.mid[2], preset.sunlit[2], t) * bias;
+          }
+          dst.push(p[0], p[1], p[2], r, g, b, op);
+        }
       };
-      const pushFace = (pts, col, occCheck) => {
-        const p = pts.map(pt => project(pt[0], pt[1], pt[2]));
-        if (p.some(v => !v)) return;
-        const depth = (p[0][2] + p[1][2] + p[2][2] + p[3][2]) * 0.25;
-        const k = occCheck ? 0.93 : 1.0;
-        quads.push({
-          depth,
-          p,
-          color: `rgb(${Math.round(col[0] * k)},${Math.round(col[1] * k)},${Math.round(col[2] * k)})`
-        });
-      };
 
-      for (let y = 0; y < NY; y++) {
-        const y0 = BASE_Y + y * STEP, y1 = y0 + STEP;
-        for (let z = 0; z < NZ; z++) {
-          const z0 = -HALF + z * STEP, z1 = z0 + STEP;
-          for (let x = 0; x < NX; x++) {
-            if (!occ[idx(x, y, z)]) continue;
-            const x0 = -HALF + x * STEP, x1 = x0 + STEP;
-            if (!isOcc(x, y + 1, z) && cam.y > y1) {
-              const ao = isOcc(x - 1, y + 1, z) || isOcc(x + 1, y + 1, z) || isOcc(x, y + 1, z - 1) || isOcc(x, y + 1, z + 1);
-              pushFace([[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]], PAL.top, ao);
+      for (const tile of tileCache) {
+        const { ox, oz, step, stepCells, n, pad, w, ny, occ, colMin, colMax } = tile;
+        const idx = (x, y, z) => (y * w + z) * w + x;
+        const sunElls = gather(
+          ox - pad * step + Math.min(0, SUN_DIR[0] * 80),
+          ox + (n + pad) * step + Math.max(0, SUN_DIR[0] * 80),
+          oz - pad * step + Math.min(0, SUN_DIR[2] * 80),
+          oz + (n + pad) * step + Math.max(0, SUN_DIR[2] * 80)
+        );
+        const raw = new Float32Array(w * w * ny);
+        for (let y = 0; y < ny; y++) {
+          const wy = BASE_Y + (y + 0.5) * step;
+          for (let gz = 0; gz < w; gz++) {
+            const wz = oz + (gz - pad + 0.5) * step;
+            for (let gx = 0; gx < w; gx++) {
+              const i = idx(gx, y, gz);
+              if (!occ[i]) continue;
+              const wx = ox + (gx - pad + 0.5) * step;
+              let filled = 0;
+              for (let s = 0; s < RAY_DIST.length; s++) {
+                const px = wx + SUN_DIR[0] * RAY_DIST[s];
+                const py = wy + SUN_DIR[1] * RAY_DIST[s];
+                const pz = wz + SUN_DIR[2] * RAY_DIST[s];
+                if (py < BASE_Y) continue;
+                let minD2 = 100;
+                for (let ei = 0; ei < sunElls.length; ei++) {
+                  const e = sunElls[ei];
+                  const dx = (px - e.ex) * e.irx, dy = (py - e.ey) * e.iry, dz = (pz - e.ez) * e.irz;
+                  const d2 = dx * dx + dy * dy + dz * dz;
+                  if (d2 < minD2) minD2 = d2;
+                }
+                if (minD2 < 1.35) filled += smoothstep(1.16, 0.48, Math.sqrt(minD2)) * RAY_WEIGHT[s];
+              }
+              const sunLight = Math.exp(-SUN_EXTINCTION_K * filled);
+              const cIdx = gz * w + gx;
+              const hCloud = clamp01((wy - BASE_Y) / 115);
+              const span = Math.max(step, (colMax[cIdx] - colMin[cIdx] + 1) * step);
+              const hLocal = clamp01((wy - (BASE_Y + colMin[cIdx] * step)) / span);
+              const ambient = 0.05 + 0.19 * hCloud + 0.13 * hLocal;
+              raw[i] = clamp01(ambient + sunLight * (1.0 - ambient) * 0.98);
             }
-            if (!isOcc(x, y - 1, z) && cam.y < y0) {
-              const ao = isOcc(x - 1, y - 1, z) || isOcc(x + 1, y - 1, z) || isOcc(x, y - 1, z - 1) || isOcc(x, y - 1, z + 1);
-              pushFace([[x0, y0, z0], [x0, y0, z1], [x1, y0, z1], [x1, y0, z0]], PAL.bot, ao);
+          }
+        }
+
+        const smooth = new Float32Array(w * w * ny);
+        for (let y = 0; y < ny; y++) {
+          for (let gz = 1; gz < w - 1; gz++) {
+            for (let gx = 1; gx < w - 1; gx++) {
+              const i = idx(gx, y, gz);
+              if (!occ[i]) continue;
+              let sum = raw[i] * 4, wtSum = 4;
+              for (let dy = -1; dy <= 1; dy++) {
+                const ny2 = y + dy;
+                if (ny2 < 0 || ny2 >= ny) continue;
+                for (let dz = -1; dz <= 1; dz++) {
+                  for (let dx = -1; dx <= 1; dx++) {
+                    if (!dx && !dy && !dz) continue;
+                    const ni = idx(gx + dx, ny2, gz + dz);
+                    if (occ[ni]) {
+                      const d2 = dx * dx + dy * dy + dz * dz;
+                      const wt = d2 === 1 ? 2.0 : d2 === 2 ? 1.2 : 0.7;
+                      sum += raw[ni] * wt; wtSum += wt;
+                    }
+                  }
+                }
+              }
+              smooth[i] = sum / wtSum;
             }
-            if (!isOcc(x + 1, y, z) && cam.x > x1) {
-              const ao = isOcc(x + 1, y, z - 1) || isOcc(x + 1, y, z + 1) || isOcc(x + 1, y - 1, z) || isOcc(x + 1, y + 1, z);
-              pushFace([[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]], PAL.sun, ao);
+          }
+        }
+
+        const cw = n + 1;
+        const corner = new Float32Array(cw * cw * (ny + 1));
+        const cidx = (cx, cyi, cz) => (cyi * cw + cz) * cw + cx;
+        for (let cyi = 0; cyi <= ny; cyi++) {
+          for (let cz = 0; cz <= n; cz++) {
+            for (let cx = 0; cx <= n; cx++) {
+              let sum = 0, cnt = 0;
+              for (let oy = 0; oy < 2; oy++) {
+                const vy = cyi - 1 + oy;
+                if (vy < 0 || vy >= ny) continue;
+                for (let oz2 = 0; oz2 < 2; oz2++) {
+                  for (let ox2 = 0; ox2 < 2; ox2++) {
+                    const vi = idx(cx + pad - 1 + ox2, vy, cz + pad - 1 + oz2);
+                    if (occ[vi]) { sum += smooth[vi]; cnt++; }
+                  }
+                }
+              }
+              corner[cidx(cx, cyi, cz)] = cnt > 0 ? sum / cnt : 0.5;
             }
-            if (!isOcc(x - 1, y, z) && cam.x < x0) {
-              const ao = isOcc(x - 1, y, z - 1) || isOcc(x - 1, y, z + 1) || isOcc(x - 1, y - 1, z) || isOcc(x - 1, y + 1, z);
-              pushFace([[x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1]], PAL.shade, ao);
+          }
+        }
+
+        // Greedy face merging matching CloudMesher.java emitGreedyVolumeFaces
+        const isO = (xx, yy, zz) => xx >= 0 && xx < w && zz >= 0 && zz < w && yy >= 0 && yy < ny && occ[idx(xx, yy, zz)] !== 0;
+        const n6 = (gx, y, gz) => (isO(gx+1,y,gz)?1:0)+(isO(gx-1,y,gz)?1:0)+(isO(gx,y+1,gz)?1:0)+(isO(gx,y-1,gz)?1:0)+(isO(gx,y,gz+1)?1:0)+(isO(gx,y,gz-1)?1:0);
+        const maxSpan = Math.max(4, Math.round(32 / step));
+        const maskXZ = new Uint8Array(n * n);
+        const maskSide = new Uint8Array(n * ny);
+
+        const canXZ = (yPl, x, z, rw, rh) => {
+          const c00 = corner[cidx(x, yPl, z)], c10 = corner[cidx(x + rw, yPl, z)];
+          const c11 = corner[cidx(x + rw, yPl, z + rh)], c01 = corner[cidx(x, yPl, z + rh)];
+          for (let dz = 0; dz <= rh; dz++) {
+            const tz = dz / rh, l = lerp(c00, c01, tz), r = lerp(c10, c11, tz);
+            for (let dx = 0; dx <= rw; dx++) {
+              if (Math.abs(corner[cidx(x + dx, yPl, z + dz)] - lerp(l, r, dx / rw)) > MERGE_TOL) return false;
             }
-            if (!isOcc(x, y, z + 1) && cam.z > z1) {
-              const ao = isOcc(x - 1, y, z + 1) || isOcc(x + 1, y, z + 1) || isOcc(x, y - 1, z + 1) || isOcc(x, y + 1, z + 1);
-              pushFace([[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], PAL.sun, ao);
+          }
+          return true;
+        };
+        const canZY = (xPl, z, y, rw, rh) => {
+          const c00 = corner[cidx(xPl, y, z)], c10 = corner[cidx(xPl, y, z + rw)];
+          const c11 = corner[cidx(xPl, y + rh, z + rw)], c01 = corner[cidx(xPl, y + rh, z)];
+          for (let dy = 0; dy <= rh; dy++) {
+            const ty = dy / rh, l = lerp(c00, c01, ty), r = lerp(c10, c11, ty);
+            for (let dz = 0; dz <= rw; dz++) {
+              if (Math.abs(corner[cidx(xPl, y + dy, z + dz)] - lerp(l, r, dz / rw)) > MERGE_TOL) return false;
             }
-            if (!isOcc(x, y, z - 1) && cam.z < z0) {
-              const ao = isOcc(x - 1, y, z - 1) || isOcc(x + 1, y, z - 1) || isOcc(x, y - 1, z - 1) || isOcc(x, y + 1, z - 1);
-              pushFace([[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]], PAL.shade, ao);
+          }
+          return true;
+        };
+        const canXY = (zPl, x, y, rw, rh) => {
+          const c00 = corner[cidx(x, y, zPl)], c10 = corner[cidx(x + rw, y, zPl)];
+          const c11 = corner[cidx(x + rw, y + rh, zPl)], c01 = corner[cidx(x, y + rh, zPl)];
+          for (let dy = 0; dy <= rh; dy++) {
+            const ty = dy / rh, l = lerp(c00, c01, ty), r = lerp(c10, c11, ty);
+            for (let dx = 0; dx <= rw; dx++) {
+              if (Math.abs(corner[cidx(x + dx, y + dy, zPl)] - lerp(l, r, dx / rw)) > MERGE_TOL) return false;
+            }
+          }
+          return true;
+        };
+
+        for (let dir = 0; dir < 2; dir++) {
+          const dy = dir === 0 ? 1 : -1, fIdx = dir, cyPl = dir === 0 ? 1 : 0;
+          for (let y = 0; y < ny; y++) {
+            let anyM = false;
+            for (let z = 0; z < n; z++) {
+              for (let x = 0; x < n; x++) {
+                const gx = x + pad, gz = z + pad, k = occ[idx(gx, y, gz)];
+                if (k && !isO(gx, y + dy, gz)) {
+                  maskXZ[z * n + x] = (k === 1 || (stepCells <= 2 && n6(gx, y, gz) <= 2)) ? 2 : 1;
+                  anyM = true;
+                } else maskXZ[z * n + x] = 0;
+              }
+            }
+            if (!anyM) continue;
+            const yPl = y + cyPl, py = BASE_Y + yPl * step;
+            for (let z = 0; z < n; z++) {
+              for (let x = 0; x < n; x++) {
+                const v = maskXZ[z * n + x];
+                if (!v) continue;
+                let rw = 1;
+                while (x + rw < n && rw < maxSpan && maskXZ[z * n + x + rw] === v && canXZ(yPl, x, z, rw + 1, 1)) rw++;
+                let rh = 1;
+                while (z + rh < n && rh < maxSpan) {
+                  let ok = true;
+                  for (let k = 0; k < rw; k++) if (maskXZ[(z + rh) * n + x + k] !== v) { ok = false; break; }
+                  if (!ok || !canXZ(yPl, x, z, rw, rh + 1)) break;
+                  rh++;
+                }
+                for (let dz = 0; dz < rh; dz++) for (let dx = 0; dx < rw; dx++) maskXZ[(z + dz) * n + x + dx] = 0;
+                const x0 = ox + x * step - EDGE_EPS, x1 = ox + (x + rw) * step + EDGE_EPS;
+                const z0 = oz + z * step - EDGE_EPS, z1 = oz + (z + rh) * step + EDGE_EPS;
+                const dst = v === 2 ? edgeVerts : coreVerts, op = v === 2 ? 0.70 : 1.0;
+                if (dir === 0) {
+                  pushGreedyQuad(dst, [[x0,py,z0],[x1,py,z0],[x1,py,z1],[x0,py,z1]],
+                    [corner[cidx(x,yPl,z)], corner[cidx(x+rw,yPl,z)], corner[cidx(x+rw,yPl,z+rh)], corner[cidx(x,yPl,z+rh)]], fIdx, op);
+                } else {
+                  pushGreedyQuad(dst, [[x0,py,z0],[x0,py,z1],[x1,py,z1],[x1,py,z0]],
+                    [corner[cidx(x,yPl,z)], corner[cidx(x,yPl,z+rh)], corner[cidx(x+rw,yPl,z+rh)], corner[cidx(x+rw,yPl,z)]], fIdx, op);
+                }
+              }
+            }
+          }
+        }
+
+        for (let dir = 0; dir < 2; dir++) {
+          const dx = dir === 0 ? 1 : -1, fIdx = dir === 0 ? 2 : 3, cxPl = dir === 0 ? 1 : 0;
+          for (let x = 0; x < n; x++) {
+            const gx = x + pad;
+            let anyM = false;
+            for (let y = 0; y < ny; y++) {
+              for (let z = 0; z < n; z++) {
+                const gz = z + pad, k = occ[idx(gx, y, gz)];
+                if (k && !isO(gx + dx, y, gz)) {
+                  maskSide[y * n + z] = (k === 1 || (stepCells <= 2 && n6(gx, y, gz) <= 2)) ? 2 : 1;
+                  anyM = true;
+                } else maskSide[y * n + z] = 0;
+              }
+            }
+            if (!anyM) continue;
+            const xPl = x + cxPl, px = ox + xPl * step;
+            for (let y = 0; y < ny; y++) {
+              for (let z = 0; z < n; z++) {
+                const v = maskSide[y * n + z];
+                if (!v) continue;
+                let rw = 1;
+                while (z + rw < n && rw < maxSpan && maskSide[y * n + z + rw] === v && canZY(xPl, z, y, rw + 1, 1)) rw++;
+                let rh = 1;
+                while (y + rh < ny && rh < maxSpan) {
+                  let ok = true;
+                  for (let k = 0; k < rw; k++) if (maskSide[(y + rh) * n + z + k] !== v) { ok = false; break; }
+                  if (!ok || !canZY(xPl, z, y, rw, rh + 1)) break;
+                  rh++;
+                }
+                for (let dy = 0; dy < rh; dy++) for (let dz = 0; dz < rw; dz++) maskSide[(y + dy) * n + z + dz] = 0;
+                const z0 = oz + z * step - EDGE_EPS, z1 = oz + (z + rw) * step + EDGE_EPS;
+                const y0 = BASE_Y + y * step - EDGE_EPS, y1 = BASE_Y + (y + rh) * step + EDGE_EPS;
+                const dst = v === 2 ? edgeVerts : coreVerts, op = v === 2 ? 0.70 : 1.0;
+                if (dir === 0) {
+                  pushGreedyQuad(dst, [[px,y0,z0],[px,y0,z1],[px,y1,z1],[px,y1,z0]],
+                    [corner[cidx(xPl,y,z)], corner[cidx(xPl,y,z+rw)], corner[cidx(xPl,y+rh,z+rw)], corner[cidx(xPl,y+rh,z)]], fIdx, op);
+                } else {
+                  pushGreedyQuad(dst, [[px,y0,z0],[px,y1,z0],[px,y1,z1],[px,y0,z1]],
+                    [corner[cidx(xPl,y,z)], corner[cidx(xPl,y+rh,z)], corner[cidx(xPl,y+rh,z+rw)], corner[cidx(xPl,y,z+rw)]], fIdx, op);
+                }
+              }
+            }
+          }
+        }
+
+        for (let dir = 0; dir < 2; dir++) {
+          const dz = dir === 0 ? 1 : -1, fIdx = dir === 0 ? 4 : 5, czPl = dir === 0 ? 1 : 0;
+          for (let z = 0; z < n; z++) {
+            const gz = z + pad;
+            let anyM = false;
+            for (let y = 0; y < ny; y++) {
+              for (let x = 0; x < n; x++) {
+                const gx = x + pad, k = occ[idx(gx, y, gz)];
+                if (k && !isO(gx, y, gz + dz)) {
+                  maskSide[y * n + x] = (k === 1 || (stepCells <= 2 && n6(gx, y, gz) <= 2)) ? 2 : 1;
+                  anyM = true;
+                } else maskSide[y * n + x] = 0;
+              }
+            }
+            if (!anyM) continue;
+            const zPl = z + czPl, pz = oz + zPl * step;
+            for (let y = 0; y < ny; y++) {
+              for (let x = 0; x < n; x++) {
+                const v = maskSide[y * n + x];
+                if (!v) continue;
+                let rw = 1;
+                while (x + rw < n && rw < maxSpan && maskSide[y * n + x + rw] === v && canXY(zPl, x, y, rw + 1, 1)) rw++;
+                let rh = 1;
+                while (y + rh < ny && rh < maxSpan) {
+                  let ok = true;
+                  for (let k = 0; k < rw; k++) if (maskSide[(y + rh) * n + x + k] !== v) { ok = false; break; }
+                  if (!ok || !canXY(zPl, x, y, rw, rh + 1)) break;
+                  rh++;
+                }
+                for (let dy = 0; dy < rh; dy++) for (let dx = 0; dx < rw; dx++) maskSide[(y + dy) * n + x + dx] = 0;
+                const x0 = ox + x * step - EDGE_EPS, x1 = ox + (x + rw) * step + EDGE_EPS;
+                const y0 = BASE_Y + y * step - EDGE_EPS, y1 = BASE_Y + (y + rh) * step + EDGE_EPS;
+                const dst = v === 2 ? edgeVerts : coreVerts, op = v === 2 ? 0.70 : 1.0;
+                if (dir === 0) {
+                  pushGreedyQuad(dst, [[x0,y0,pz],[x1,y0,pz],[x1,y1,pz],[x0,y1,pz]],
+                    [corner[cidx(x,y,zPl)], corner[cidx(x+rw,y,zPl)], corner[cidx(x+rw,y+rh,zPl)], corner[cidx(x,y+rh,zPl)]], fIdx, op);
+                } else {
+                  pushGreedyQuad(dst, [[x0,y0,pz],[x0,y1,pz],[x1,y1,pz],[x1,y0,pz]],
+                    [corner[cidx(x,y,zPl)], corner[cidx(x,y+rh,zPl)], corner[cidx(x+rw,y+rh,zPl)], corner[cidx(x+rw,y,zPl)]], fIdx, op);
+                }
+              }
             }
           }
         }
       }
 
-      quads.sort((a, b) => b.depth - a.depth);
-      for (let i = 0; i < quads.length; i++) {
-        const q = quads[i].p;
-        ctx.fillStyle = quads[i].color;
-        ctx.beginPath();
-        ctx.moveTo(q[0][0], q[0][1]);
-        ctx.lineTo(q[1][0], q[1][1]);
-        ctx.lineTo(q[2][0], q[2][1]);
-        ctx.lineTo(q[3][0], q[3][1]);
-        ctx.closePath();
-        ctx.fill();
+      meshCache[timeKey] = { core: makeVao(coreVerts), edge: makeVao(edgeVerts) };
+      return meshCache[timeKey];
+    }
+
+    function mat4Perspective(fovYRad, aspect, near, far) {
+      const f = 1 / Math.tan(fovYRad / 2);
+      const nf = 1 / (near - far);
+      return new Float32Array([
+        f / aspect, 0, 0, 0,
+        0, f, 0, 0,
+        0, 0, (far + near) * nf, -1,
+        0, 0, 2 * far * near * nf, 0,
+      ]);
+    }
+    function mat4Mul(a, b) {
+      const o = new Float32Array(16);
+      for (let c = 0; c < 4; c++) {
+        for (let r = 0; r < 4; r++) {
+          o[c * 4 + r] = a[0*4+r]*b[c*4+0] + a[1*4+r]*b[c*4+1] + a[2*4+r]*b[c*4+2] + a[3*4+r]*b[c*4+3];
+        }
       }
+      return o;
+    }
+    function mat4RotX(a) {
+      const c = Math.cos(a), s = Math.sin(a);
+      return new Float32Array([1,0,0,0, 0,c,s,0, 0,-s,c,0, 0,0,0,1]);
+    }
+    function mat4RotY(a) {
+      const c = Math.cos(a), s = Math.sin(a);
+      return new Float32Array([c,0,-s,0, 0,1,0,0, s,0,c,0, 0,0,0,1]);
+    }
+    function mat4Invert(m) {
+      const inv = new Float32Array(16);
+      inv[0] = m[5]*m[10]*m[15] - m[5]*m[11]*m[14] - m[9]*m[6]*m[15] + m[9]*m[7]*m[14] + m[13]*m[6]*m[11] - m[13]*m[7]*m[10];
+      inv[4] = -m[4]*m[10]*m[15] + m[4]*m[11]*m[14] + m[8]*m[6]*m[15] - m[8]*m[7]*m[14] - m[12]*m[6]*m[11] + m[12]*m[7]*m[10];
+      inv[8] = m[4]*m[9]*m[15] - m[4]*m[11]*m[13] - m[8]*m[5]*m[15] + m[8]*m[7]*m[13] + m[12]*m[5]*m[11] - m[12]*m[7]*m[9];
+      inv[12] = -m[4]*m[9]*m[14] + m[4]*m[10]*m[13] + m[8]*m[5]*m[14] - m[8]*m[6]*m[13] - m[12]*m[5]*m[10] + m[12]*m[6]*m[9];
+      inv[1] = -m[1]*m[10]*m[15] + m[1]*m[11]*m[14] + m[9]*m[2]*m[15] - m[9]*m[3]*m[14] - m[13]*m[2]*m[11] + m[13]*m[3]*m[10];
+      inv[5] = m[0]*m[10]*m[15] - m[0]*m[11]*m[14] - m[8]*m[2]*m[15] + m[8]*m[3]*m[14] + m[12]*m[2]*m[11] - m[12]*m[3]*m[10];
+      inv[9] = -m[0]*m[9]*m[15] + m[0]*m[11]*m[13] + m[8]*m[1]*m[15] - m[8]*m[3]*m[13] - m[12]*m[1]*m[11] + m[12]*m[3]*m[9];
+      inv[13] = m[0]*m[9]*m[14] - m[0]*m[10]*m[13] - m[8]*m[1]*m[14] + m[8]*m[2]*m[13] + m[12]*m[1]*m[10] - m[12]*m[2]*m[9];
+      inv[2] = m[1]*m[6]*m[15] - m[1]*m[7]*m[14] - m[5]*m[2]*m[15] + m[5]*m[3]*m[14] + m[13]*m[2]*m[7] - m[13]*m[3]*m[6];
+      inv[6] = -m[0]*m[6]*m[15] + m[0]*m[7]*m[14] + m[4]*m[2]*m[15] - m[4]*m[3]*m[14] - m[12]*m[2]*m[7] + m[12]*m[3]*m[6];
+      inv[10] = m[0]*m[5]*m[15] - m[0]*m[7]*m[13] - m[4]*m[1]*m[15] + m[4]*m[3]*m[13] + m[12]*m[1]*m[7] - m[12]*m[3]*m[5];
+      inv[14] = -m[0]*m[5]*m[14] + m[0]*m[6]*m[13] + m[4]*m[1]*m[14] - m[4]*m[2]*m[13] - m[12]*m[1]*m[6] + m[12]*m[2]*m[5];
+      inv[3] = -m[1]*m[6]*m[11] + m[1]*m[7]*m[10] + m[5]*m[2]*m[11] - m[5]*m[3]*m[10] - m[9]*m[2]*m[7] + m[9]*m[3]*m[6];
+      inv[7] = m[0]*m[6]*m[11] - m[0]*m[7]*m[10] - m[4]*m[2]*m[11] + m[4]*m[3]*m[10] + m[8]*m[2]*m[7] - m[8]*m[3]*m[6];
+      inv[11] = -m[0]*m[5]*m[11] + m[0]*m[7]*m[9] + m[4]*m[1]*m[11] - m[4]*m[3]*m[9] - m[8]*m[1]*m[7] + m[8]*m[3]*m[5];
+      inv[15] = m[0]*m[5]*m[10] - m[0]*m[6]*m[9] - m[4]*m[1]*m[10] + m[4]*m[2]*m[9] + m[8]*m[1]*m[6] - m[8]*m[2]*m[5];
+      let det = m[0]*inv[0] + m[1]*inv[4] + m[2]*inv[8] + m[3]*inv[12];
+      det = 1 / det;
+      for (let i = 0; i < 16; i++) inv[i] *= det;
+      return inv;
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    let mode = params.get("cam") || "ground";
+    let timeKey = TIME_PRESETS[params.get("time")] ? params.get("time") : "day";
+    let compare = params.get("compare") || "after";
+
+    function syncButtons() {
+      for (const m of ["ground", "side", "horizon"]) {
+        document.getElementById("btn-" + m).classList.toggle("active", mode === m);
+      }
+      for (const t of ["day", "sunset", "night"]) {
+        document.getElementById("btn-" + t).classList.toggle("active", timeKey === t);
+      }
+      document.getElementById("btn-before").classList.toggle("active", compare === "before");
+      document.getElementById("btn-after").classList.toggle("active", compare === "after");
+    }
+    function setMode(next) { mode = next; syncButtons(); draw(); }
+    function setTime(next) { timeKey = next; syncButtons(); draw(); }
+    function setCompare(next) { compare = next; syncButtons(); draw(); }
+
+    document.getElementById("btn-ground").onclick = () => setMode("ground");
+    document.getElementById("btn-side").onclick = () => setMode("side");
+    document.getElementById("btn-horizon").onclick = () => setMode("horizon");
+    document.getElementById("btn-day").onclick = () => setTime("day");
+    document.getElementById("btn-sunset").onclick = () => setTime("sunset");
+    document.getElementById("btn-night").onclick = () => setTime("night");
+    document.getElementById("btn-before").onclick = () => setCompare("before");
+    document.getElementById("btn-after").onclick = () => setCompare("after");
+    syncButtons();
+
+    function draw() {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const w = canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+      const h = canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+      gl.viewport(0, 0, w, h);
+
+      const cam = mode === "ground"
+        ? { x: 24, y: 124, z: -210, pitch: 0.13, yaw: -0.01 }
+        : mode === "side"
+        ? { x: -45, y: 248, z: -135, pitch: 0.03, yaw: 0.16 }
+        : { x: 10, y: 158, z: -165, pitch: 0.10, yaw: -0.04 };
+
+      const fovY = 72 * Math.PI / 180;
+      const proj = mat4Perspective(fovY, w / h, 4, 2600);
+      const flipZ = new Float32Array([-1,0,0,0, 0,1,0,0, 0,0,-1,0, 0,0,0,1]);
+      const view = mat4Mul(mat4RotX(-cam.pitch), mat4Mul(mat4RotY(cam.yaw), flipZ));
+      const viewProj = mat4Mul(proj, view);
+      const invViewProj = mat4Invert(viewProj);
+      const preset = TIME_PRESETS[timeKey];
+
+      gl.colorMask(true, true, true, true);
+      gl.depthMask(true);
+      gl.clearDepth(1.0);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+      // Sky, ground mist & celestial square (depth-occluded by clouds rendered next)
+      gl.disable(gl.DEPTH_TEST);
+      gl.depthMask(false);
+      gl.useProgram(progBg);
+      gl.uniformMatrix4fv(gl.getUniformLocation(progBg, "uInvViewProj"), false, invViewProj);
+      gl.uniform3fv(gl.getUniformLocation(progBg, "uSkyTop"), preset.skyTop);
+      gl.uniform3fv(gl.getUniformLocation(progBg, "uSkyMid"), preset.skyMid);
+      gl.uniform3fv(gl.getUniformLocation(progBg, "uSkyHor"), preset.skyHor);
+      gl.uniform3fv(gl.getUniformLocation(progBg, "uGroundNear"), preset.groundNear);
+      gl.uniform3fv(gl.getUniformLocation(progBg, "uGroundFar"), preset.groundFar);
+      gl.uniform3fv(gl.getUniformLocation(progBg, "uCelDir"), preset.celestialDir);
+      gl.uniform1f(gl.getUniformLocation(progBg, "uCelSize"), preset.celestialSize);
+      gl.uniform1f(gl.getUniformLocation(progBg, "uCelGlow"), preset.celestialGlow);
+      gl.uniform1i(gl.getUniformLocation(progBg, "uIsMoon"), preset.isMoon ? 1 : 0);
+      gl.uniform1i(gl.getUniformLocation(progBg, "uShowGround"), mode === "side" ? 0 : 1);
+      gl.bindVertexArray(bgVao);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+      gl.enable(gl.DEPTH_TEST);
+      gl.disable(gl.CULL_FACE);
+      gl.useProgram(progCloud);
+      gl.uniformMatrix4fv(gl.getUniformLocation(progCloud, "uViewProj"), false, viewProj);
+      gl.uniform3f(gl.getUniformLocation(progCloud, "uCamPos"), cam.x, cam.y, cam.z);
+      gl.uniform3fv(gl.getUniformLocation(progCloud, "uFogCol"), preset.fogCol);
+      gl.uniform1f(gl.getUniformLocation(progCloud, "uFogStart"), FOG_START);
+      gl.uniform1f(gl.getUniformLocation(progCloud, "uFogEnd"), FOG_END);
+
+      const uEdgeLoc = gl.getUniformLocation(progCloud, "uIsEdge");
+      let coreQuads = 0, edgeQuads = 0;
+
+      if (compare === "before") {
+        const beforeMesh = buildBeforeMesh();
+        coreQuads = beforeMesh.count / 6;
+        gl.depthMask(true);
+        gl.depthFunc(gl.LEQUAL);
+        gl.disable(gl.BLEND);
+        gl.uniform1i(uEdgeLoc, 0);
+        gl.bindVertexArray(beforeMesh.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, beforeMesh.count);
+      } else {
+        const meshes = getMeshesForTime(timeKey);
+        coreQuads = meshes.core.count / 6;
+        edgeQuads = meshes.edge.count / 6;
+
+        // Pass 1: Opaque cloud core
+        gl.depthMask(true);
+        gl.depthFunc(gl.LEQUAL);
+        gl.disable(gl.BLEND);
+        gl.uniform1i(uEdgeLoc, 0);
+        gl.bindVertexArray(meshes.core.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, meshes.core.count);
+
+        // Pass 2: Depth pre-pass for 70% outer edge puffs (no color write)
+        gl.colorMask(false, false, false, false);
+        gl.depthMask(true);
+        gl.depthFunc(gl.LEQUAL);
+        gl.bindVertexArray(meshes.edge.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, meshes.edge.count);
+
+        // Pass 3: Translucent 70% outer edge puff color pass (no inner faces visible)
+        gl.colorMask(true, true, true, true);
+        gl.depthMask(false);
+        gl.depthFunc(gl.LEQUAL);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+        gl.uniform1i(uEdgeLoc, 1);
+        gl.bindVertexArray(meshes.edge.vao);
+        gl.drawArrays(gl.TRIANGLES, 0, meshes.edge.count);
+        gl.disable(gl.BLEND);
+        gl.depthMask(true);
+      }
+
+      gl.bindVertexArray(null);
+      document.body.dataset.mode = mode;
+      document.body.dataset.time = timeKey;
+      document.body.dataset.compare = compare;
+      document.body.dataset.coreQuads = String(coreQuads);
+      document.body.dataset.edgeQuads = String(edgeQuads);
     }
 
     window.addEventListener("resize", draw);

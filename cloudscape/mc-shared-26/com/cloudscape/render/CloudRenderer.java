@@ -28,14 +28,14 @@ import java.util.Comparator;
 import java.util.List;
 
 /**
- * Loader-neutral solid opaque render loop for MC 26.x (renderpearl draw path).
+ * Loader-neutral solid + soft-edge render loop for MC 26.x (renderpearl draw path).
  * <p>
  * Frustum-culls cloud tiles, sorts visible tiles near-to-far for Early-Z,
- * shades faces with a soft luminous sky palette (noon: top #F8FBFF, sunlit side
- * #E4F0FF, shaded side #C5DBF8, bottom #AFC8EE) plus subtle neighbour-count
- * crevice ambient occlusion and rain-only darkening, fades distant vertices
- * smoothly into the live horizon fog/sky colour, and batches into a reusable
- * direct staging buffer.
+ * shades each vertex from pre-baked sun-raymarched volumetric light + height
+ * ambient through the 3-stop noon palette (#B7CBEA shadow -> #E3EEFC mid ->
+ * #FFFFFF sunlit) with subtle face-direction shading (&lt; 8% spread), fades
+ * distant clouds smoothly into the horizon colour, and renders outer edge puffs
+ * at ~70% opacity using a depth pre-pass so inner cube faces never show.
  */
 public final class CloudRenderer {
 
@@ -48,24 +48,15 @@ public final class CloudRenderer {
     private static final int VERTS_PER_QUAD = 4;
     private static final boolean LITTLE_ENDIAN = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
-    /** Face direction indices: 0=+Y, 1=-Y, 2=+X, 3=-X, 4=+Z, 5=-Z. */
-    private static final int FACE_COUNT = CloudMesher.FACE_COUNT;
-    private static final int AO_LEVELS = CloudMesher.AO_LEVELS;
-    private static final int LUT_SIZE = CloudMesher.SHADE_LUT_SIZE;
+    /** Cardinal normals indexed by CloudMesher.FACE_* (0=+Y, 1=-Y, 2=+X, 3=-X, 4=+Z, 5=-Z). */
     private static final float[] FACE_NX = {0f, 0f, 1f, -1f, 0f, 0f};
     private static final float[] FACE_NY = {1f, -1f, 0f, 0f, 0f, 0f};
     private static final float[] FACE_NZ = {0f, 0f, 0f, 0f, 1f, -1f};
 
-    /** Exact noon target palette: top #F8FBFF, sunlit #E4F0FF, shaded #C5DBF8, bottom #AFC8EE. */
-    private static final float TOP_R = 248f / 255f, TOP_G = 251f / 255f, TOP_B = 255f / 255f;
-    private static final float SUNLIT_R = 228f / 255f, SUNLIT_G = 240f / 255f, SUNLIT_B = 255f / 255f;
-    private static final float SHADED_R = 197f / 255f, SHADED_G = 219f / 255f, SHADED_B = 248f / 255f;
-    private static final float BOTTOM_R = 175f / 255f, BOTTOM_G = 200f / 255f, BOTTOM_B = 238f / 255f;
-
-    /** Cool sky-tinted AO crevice multipliers (open=1.0, 1-neighbour crease, 2+-neighbour crevice). */
-    private static final float[] AO_MUL_R = {1.000f, 0.935f, 0.870f};
-    private static final float[] AO_MUL_G = {1.000f, 0.950f, 0.900f};
-    private static final float[] AO_MUL_B = {1.000f, 0.975f, 0.945f};
+    /** Exact Noon palette: sunlit #FFFFFF, mid #E3EEFC, shadow #B7CBEA. */
+    private static final float SUNLIT_R = 1.0000f, SUNLIT_G = 1.0000f, SUNLIT_B = 1.0000f;
+    private static final float MID_R = 227f / 255f, MID_G = 238f / 255f, MID_B = 252f / 255f;
+    private static final float SHADOW_R = 183f / 255f, SHADOW_G = 203f / 255f, SHADOW_B = 234f / 255f;
 
     /** Conservative view-space frustum tangents used if projection matrix reflection is unavailable. */
     private static final float FALLBACK_HALF_TAN_Y = 1.25f;
@@ -78,18 +69,20 @@ public final class CloudRenderer {
     private boolean forcedVanillaOff;
     private CloudStatus savedCloudStatus;
 
-    /** Three-slot vertex buffer ring for safe multi-frame GPU pipelining. */
-    private final GpuBuffer[] vbRing = new GpuBuffer[3];
+    /** Three-slot vertex buffer rings for core opaque and edge-puff translucent passes. */
+    private final GpuBuffer[] coreVbRing = new GpuBuffer[3];
+    private final GpuBuffer[] edgeVbRing = new GpuBuffer[3];
     private int vbIndex;
-    private ByteBuffer stagingBuffer;
+    private ByteBuffer coreStagingBuffer;
+    private ByteBuffer edgeStagingBuffer;
     private int drawnQuads;
 
     /** Reusable per-frame scratch buffers to avoid render-thread allocations. */
-    private final List<CloudEngine.Entry> visibleOrder = new ArrayList<>(64);
-    private final float[] lutR = new float[LUT_SIZE];
-    private final float[] lutG = new float[LUT_SIZE];
-    private final float[] lutB = new float[LUT_SIZE];
-    private final int[] lutPackedRgba = new int[LUT_SIZE];
+    private final List<CloudEngine.Entry> visibleOrder = new ArrayList<>(256);
+    private final float[] stopShadow = new float[3];
+    private final float[] stopMid = new float[3];
+    private final float[] stopSunlit = new float[3];
+    private final float[] dirBias = new float[CloudMesher.FACE_COUNT];
     private final float[] fogRgb = new float[3];
     private final float[] skyRgb = new float[3];
     private final float[] solarDir = new float[3];
@@ -179,6 +172,9 @@ public final class CloudRenderer {
         float wind = dt * s.windSpeed;
         engine.update(wind * 0.83f, wind * 0.55f);
 
+        celestialDirection(level, solarDir);
+        engine.updateSunDirection(solarDir[0], solarDir[1], solarDir[2]);
+
         float camXf = (float) cam.x;
         float camYf = (float) cam.y;
         float camZf = (float) cam.z;
@@ -198,8 +194,8 @@ public final class CloudRenderer {
             hasClipFrustum = true;
         }
 
-        float fogEnd = Math.max(64f, s.cloudDistance);
-        float fogStart = fogEnd * 0.55f;
+        float fogEnd = Math.max(128f, s.cloudDistance);
+        float fogStart = fogEnd * 0.48f;
         float fogEndSq = fogEnd * fogEnd;
         float fogStartSq = fogStart * fogStart;
         float fadeBand = Math.max(1f, fogEnd - fogStart);
@@ -241,7 +237,7 @@ public final class CloudRenderer {
             return;
         }
 
-        // Sort near-to-far so the opaque depth-writing pipeline benefits from Early-Z.
+        // Sort near-to-far so opaque core Early-Z rejects occluded tiles cleanly.
         float halfRegion = regionSize * 0.5f;
         visibleOrder.sort(Comparator.comparingDouble((CloudEngine.Entry e) -> {
             float dx = engine.regionWorldX(e.rx) + halfRegion - camXf;
@@ -254,10 +250,11 @@ public final class CloudRenderer {
             totalQuads += ((BufferMesh) e.mesh).quadCount();
         }
         int requiredBytes = totalQuads * VERTS_PER_QUAD * VERTEX_BYTES;
-        ByteBuffer bytes = acquireStagingBuffer(requiredBytes);
-        bytes.clear();
+        ByteBuffer coreBytes = acquireCoreStagingBuffer(requiredBytes);
+        ByteBuffer edgeBytes = acquireEdgeStagingBuffer(Math.max(16 * 1024, requiredBytes / 3));
+        coreBytes.clear();
+        edgeBytes.clear();
 
-        celestialDirection(level, solarDir);
         float daylight = smoothstep(-0.25f, 0.02f, solarDir[1]);
         float sunset = clamp01(1f - Math.abs(solarDir[1]) / 0.42f) * smoothstep(-0.22f, 0.02f, solarDir[1]);
         float nightBrightness = clamp01(s.nightBrightness);
@@ -265,7 +262,7 @@ public final class CloudRenderer {
         float rainDarkening = clamp01(s.rainDarkening);
 
         resolveSkyAndFogColors(state, daylight, sunset, skyRgb, fogRgb);
-        precomputeFaceColors(solarDir, daylight, sunset, nightBrightness, rain, rainDarkening);
+        precomputePaletteStops(solarDir, daylight, sunset, nightBrightness, rain, rainDarkening);
 
         float fogR = fogRgb[0];
         float fogG = fogRgb[1];
@@ -277,241 +274,261 @@ public final class CloudRenderer {
             float offX = engine.regionWorldX(e.rx) - camXf;
             float offZ = engine.regionWorldZ(e.rz) - camZf;
 
-            // Check whether the entire tile sits inside fogStart (fast path: no per-vertex fog math).
             float farX = Math.max(Math.abs(offX), Math.abs(offX + regionSize));
             float farZ = Math.max(Math.abs(offZ), Math.abs(offZ + regionSize));
             boolean needsFog = (farX * farX + farZ * farZ) > fogStartSq;
 
             int quads = mesh.quadCount();
-            if (!needsFog) {
-                for (int q = 0; q < quads; q++) {
-                    int o = q * CloudEngine.FLOATS_PER_QUAD;
-                    int rgba = lutPackedRgba[shadeLutIndex(src[o + 12])];
-                    for (int v = 0; v < VERTS_PER_QUAD; v++) {
-                        int vo = o + v * 3;
-                        bytes.putFloat(src[vo] + offX);
-                        bytes.putFloat(src[vo + 1] - camYf);
-                        bytes.putFloat(src[vo + 2] + offZ);
-                        bytes.putInt(rgba);
-                    }
+            for (int q = 0; q < quads; q++) {
+                int o = q * CloudEngine.VOLUME_FLOATS_PER_QUAD;
+                float vx0 = src[o] + offX, vy0 = src[o + 1] - camYf, vz0 = src[o + 2] + offZ;
+                float vx1 = src[o + 3] + offX, vy1 = src[o + 4] - camYf, vz1 = src[o + 5] + offZ;
+                float vx2 = src[o + 6] + offX, vy2 = src[o + 7] - camYf, vz2 = src[o + 8] + offZ;
+                float vx3 = src[o + 9] + offX, vy3 = src[o + 10] - camYf, vz3 = src[o + 11] + offZ;
+
+                float d0Sq = vx0 * vx0 + vz0 * vz0;
+                float d1Sq = vx1 * vx1 + vz1 * vz1;
+                float d2Sq = vx2 * vx2 + vz2 * vz2;
+                float d3Sq = vx3 * vx3 + vz3 * vz3;
+                if (needsFog && d0Sq >= fogEndSq && d1Sq >= fogEndSq && d2Sq >= fogEndSq && d3Sq >= fogEndSq) {
+                    continue;
                 }
-            } else {
-                for (int q = 0; q < quads; q++) {
-                    int o = q * CloudEngine.FLOATS_PER_QUAD;
-                    float vx0 = src[o] + offX, vz0 = src[o + 2] + offZ;
-                    float vx1 = src[o + 3] + offX, vz1 = src[o + 5] + offZ;
-                    float vx2 = src[o + 6] + offX, vz2 = src[o + 8] + offZ;
-                    float vx3 = src[o + 9] + offX, vz3 = src[o + 11] + offZ;
 
-                    float d0Sq = vx0 * vx0 + vz0 * vz0;
-                    float d1Sq = vx1 * vx1 + vz1 * vz1;
-                    float d2Sq = vx2 * vx2 + vz2 * vz2;
-                    float d3Sq = vx3 * vx3 + vz3 * vz3;
-                    if (d0Sq >= fogEndSq && d1Sq >= fogEndSq && d2Sq >= fogEndSq && d3Sq >= fogEndSq) {
-                        continue;
-                    }
+                int faceDir = clampFaceDir(src[o + 12]);
+                float bias = dirBias[faceDir];
+                float opacity = clamp01(src[o + 13]);
+                boolean isEdge = opacity < 0.99f;
+                ByteBuffer dst = isEdge ? edgeBytes : coreBytes;
 
-                    int li = shadeLutIndex(src[o + 12]);
-                    float cr = lutR[li];
-                    float cg = lutG[li];
-                    float cb = lutB[li];
-
-                    putFoggedVertex(bytes, vx0, src[o + 1] - camYf, vz0, d0Sq, fogStart, fadeBand, cr, cg, cb, fogR, fogG, fogB);
-                    putFoggedVertex(bytes, vx1, src[o + 4] - camYf, vz1, d1Sq, fogStart, fadeBand, cr, cg, cb, fogR, fogG, fogB);
-                    putFoggedVertex(bytes, vx2, src[o + 7] - camYf, vz2, d2Sq, fogStart, fadeBand, cr, cg, cb, fogR, fogG, fogB);
-                    putFoggedVertex(bytes, vx3, src[o + 10] - camYf, vz3, d3Sq, fogStart, fadeBand, cr, cg, cb, fogR, fogG, fogB);
-                }
+                putLitVertex(dst, vx0, vy0, vz0, src[o + 14], bias, opacity, isEdge, needsFog, d0Sq, fogStart, fadeBand, fogR, fogG, fogB);
+                putLitVertex(dst, vx1, vy1, vz1, src[o + 15], bias, opacity, isEdge, needsFog, d1Sq, fogStart, fadeBand, fogR, fogG, fogB);
+                putLitVertex(dst, vx2, vy2, vz2, src[o + 16], bias, opacity, isEdge, needsFog, d2Sq, fogStart, fadeBand, fogR, fogG, fogB);
+                putLitVertex(dst, vx3, vy3, vz3, src[o + 17], bias, opacity, isEdge, needsFog, d3Sq, fogStart, fadeBand, fogR, fogG, fogB);
             }
         }
-        bytes.flip();
-        int vertexCount = bytes.remaining() / VERTEX_BYTES;
-        int quads = vertexCount / VERTS_PER_QUAD;
-        if (quads <= 0) {
+
+        coreBytes.flip();
+        edgeBytes.flip();
+        int coreQuads = (coreBytes.remaining() / VERTEX_BYTES) / VERTS_PER_QUAD;
+        int edgeQuads = (edgeBytes.remaining() / VERTEX_BYTES) / VERTS_PER_QUAD;
+        if (coreQuads <= 0 && edgeQuads <= 0) {
             drawnQuads = 0;
             return;
         }
 
-        // Rotate the vertex-buffer ring, then upload.
-        GpuBuffer old = vbRing[vbIndex];
-        GpuBuffer vb = RenderSystem.getDevice().createBuffer(
-                () -> "Cloudscape vertices", GpuBuffer.USAGE_VERTEX, bytes);
-        vbRing[vbIndex] = vb;
-        vbIndex = (vbIndex + 1) % vbRing.length;
-        if (old != null) {
-            old.close();
-        }
-        drawnQuads = quads;
-
-        // Draw through the custom opaque cloud pipeline.
-        var compiled = RenderSystem.getCompiledPipelineNullable(CloudOpaquePipeline.get(), pass.activeSubpass());
-        if (compiled == null) {
-            return;
-        }
         var transform = RenderSystem.getDynamicUniforms().writeTransform(modelView);
+        int maxQuads = Math.max(coreQuads, edgeQuads);
         var seq = RenderSystem.getSequentialBuffer(PrimitiveTopology.QUADS);
-        int indexCount = quads * 6;
-        seq.requestIndexCount(indexCount);
+        seq.requestIndexCount(maxQuads * 6);
         GpuBuffer indexBuffer = seq.getBuffer();
 
-        pass.setPipeline(compiled);
-        pass.setUniform("DynamicTransforms", transform);
-        pass.setIndexBuffer(indexBuffer, seq.type());
-        pass.setVertexBuffer(0, vb.slice());
-        pass.drawIndexed(indexCount, 1, 0, 0, 0);
+        int slot = vbIndex;
+        vbIndex = (vbIndex + 1) % coreVbRing.length;
+        drawnQuads = coreQuads + edgeQuads;
+
+        // Pass 1: Opaque main cloud body.
+        if (coreQuads > 0) {
+            var compiledCore = RenderSystem.getCompiledPipelineNullable(CloudOpaquePipeline.core(), pass.activeSubpass());
+            if (compiledCore != null) {
+                GpuBuffer oldCore = coreVbRing[slot];
+                GpuBuffer coreVb = RenderSystem.getDevice().createBuffer(
+                        () -> "Cloudscape core vertices", GpuBuffer.USAGE_VERTEX, coreBytes);
+                coreVbRing[slot] = coreVb;
+                if (oldCore != null) {
+                    oldCore.close();
+                }
+                pass.setPipeline(compiledCore);
+                pass.setUniform("DynamicTransforms", transform);
+                pass.setIndexBuffer(indexBuffer, seq.type());
+                pass.setVertexBuffer(0, coreVb.slice());
+                pass.drawIndexed(coreQuads * 6, 1, 0, 0, 0);
+            }
+        }
+
+        // Pass 2 & 3: Outer edge puffs (~70% opacity) with depth pre-pass so inner faces never show.
+        if (edgeQuads > 0) {
+            var compiledEdgeDepth = RenderSystem.getCompiledPipelineNullable(
+                    CloudOpaquePipeline.edgeDepthPrepass(), pass.activeSubpass());
+            var compiledEdgeColor = RenderSystem.getCompiledPipelineNullable(
+                    CloudOpaquePipeline.edgeTranslucent(), pass.activeSubpass());
+            if (compiledEdgeDepth != null && compiledEdgeColor != null) {
+                GpuBuffer oldEdge = edgeVbRing[slot];
+                GpuBuffer edgeVb = RenderSystem.getDevice().createBuffer(
+                        () -> "Cloudscape edge vertices", GpuBuffer.USAGE_VERTEX, edgeBytes);
+                edgeVbRing[slot] = edgeVb;
+                if (oldEdge != null) {
+                    oldEdge.close();
+                }
+                int edgeIndices = edgeQuads * 6;
+                var edgeSlice = edgeVb.slice();
+
+                pass.setPipeline(compiledEdgeDepth);
+                pass.setUniform("DynamicTransforms", transform);
+                pass.setIndexBuffer(indexBuffer, seq.type());
+                pass.setVertexBuffer(0, edgeSlice);
+                pass.drawIndexed(edgeIndices, 1, 0, 0, 0);
+
+                pass.setPipeline(compiledEdgeColor);
+                pass.setUniform("DynamicTransforms", transform);
+                pass.setIndexBuffer(indexBuffer, seq.type());
+                pass.setVertexBuffer(0, edgeSlice);
+                pass.drawIndexed(edgeIndices, 1, 0, 0, 0);
+            }
+        }
     }
 
     public int drawnQuads() {
         return drawnQuads;
     }
 
-    private ByteBuffer acquireStagingBuffer(int requiredBytes) {
-        if (stagingBuffer == null || stagingBuffer.capacity() < requiredBytes) {
+    private ByteBuffer acquireCoreStagingBuffer(int requiredBytes) {
+        if (coreStagingBuffer == null || coreStagingBuffer.capacity() < requiredBytes) {
             int alloc = Math.max(requiredBytes, 256 * 1024);
-            stagingBuffer = ByteBuffer.allocateDirect(alloc).order(ByteOrder.nativeOrder());
+            coreStagingBuffer = ByteBuffer.allocateDirect(alloc).order(ByteOrder.nativeOrder());
         }
-        return stagingBuffer;
+        return coreStagingBuffer;
+    }
+
+    private ByteBuffer acquireEdgeStagingBuffer(int requiredBytes) {
+        if (edgeStagingBuffer == null || edgeStagingBuffer.capacity() < requiredBytes) {
+            int alloc = Math.max(requiredBytes, 64 * 1024);
+            edgeStagingBuffer = ByteBuffer.allocateDirect(alloc).order(ByteOrder.nativeOrder());
+        }
+        return edgeStagingBuffer;
     }
 
     private void releaseRing() {
-        for (int i = 0; i < vbRing.length; i++) {
-            if (vbRing[i] != null) {
-                vbRing[i].close();
-                vbRing[i] = null;
+        for (int i = 0; i < coreVbRing.length; i++) {
+            if (coreVbRing[i] != null) {
+                coreVbRing[i].close();
+                coreVbRing[i] = null;
+            }
+            if (edgeVbRing[i] != null) {
+                edgeVbRing[i].close();
+                edgeVbRing[i] = null;
             }
         }
     }
 
     /**
-     * Precomputes the 18-entry (6 face directions x 3 AO levels) colour LUT once per frame.
-     * <p>
-     * Clear noon targets:
-     * <ul>
-     *   <li>Top (+Y): #F8FBFF</li>
-     *   <li>Sunlit side: #E4F0FF</li>
-     *   <li>Shaded side: #C5DBF8</li>
-     *   <li>Bottom (-Y): #AFC8EE</li>
-     * </ul>
-     * Crevices (ao = 1, 2) darken gently with a cool sky-blue tint. Rain darkening
-     * applies strictly when rain > 0.01 (never in clear weather).
+     * Precomputes the 3-stop cloud color gradient (shadow -> mid -> sunlit) and weak
+     * face-direction shading multipliers (&lt; 6% spread, strictly under 8%).
+     * Clear noon targets: sunlit #FFFFFF, mid #E3EEFC, shadow #B7CBEA.
      */
-    private void precomputeFaceColors(float[] solar, float daylight, float sunset,
-                                      float nightBrightness, float rain, float rainDarkening) {
-        // Horizontal key-light azimuth: follows the sun east->west and maintains a gentle
-        // high-noon tilt so sunlit sides (#E4F0FF) and shaded sides (#C5DBF8) remain distinct at noon.
-        float keyX = solar[0] + 0.55f * Math.max(0f, solar[1]);
-        float keyZ = 0.45f;
-        float keyLen = (float) Math.sqrt(keyX * keyX + keyZ * keyZ);
-        float sunHx = keyLen > 1e-4f ? keyX / keyLen : 0.774f;
-        float sunHz = keyLen > 1e-4f ? keyZ / keyLen : 0.633f;
+    private void precomputePaletteStops(float[] solar, float daylight, float sunset,
+                                        float nightBrightness, float rain, float rainDarkening) {
+        float keyX = solar[0];
+        float keyY = Math.max(0.08f, Math.abs(solar[1]));
+        float keyZ = 0.08f;
+        float keyLen = (float) Math.sqrt(keyX * keyX + keyY * keyY + keyZ * keyZ);
+        float sunNx = keyX / keyLen;
+        float sunNy = keyY / keyLen;
+        float sunNz = keyZ / keyLen;
 
-        float brightness = nightBrightness + (1f - nightBrightness) * daylight;
-        // Apply rain darkening strictly when it is actually raining.
+        // Very weak face-direction shading: [0.945 .. 1.000] -> 5.5% difference (< 8%).
+        for (int f = 0; f < CloudMesher.FACE_COUNT; f++) {
+            float dot = FACE_NX[f] * sunNx + FACE_NY[f] * sunNy + FACE_NZ[f] * sunNz;
+            dirBias[f] = 0.945f + 0.055f * (0.5f + 0.5f * dot);
+        }
+
         float rainMul = rain > 0.01f ? (1f - rainDarkening * 0.65f * rain) : 1f;
         float stormDesat = rain > 0.01f ? (0.40f * rain) : 0f;
+        float nightScale = clamp(nightBrightness / 0.30f, 0.25f, 1.6f);
 
-        // Warm golden sunset highlight and cool periwinkle twilight shadow (matches sunset reference).
-        float warmR = 1.00f, warmG = 0.89f, warmB = 0.75f;
-        float twiR = 0.69f, twiG = 0.75f, twiB = 0.93f;
+        computeStop(stopShadow, SHADOW_R, SHADOW_G, SHADOW_B,
+                0.553f, 0.600f, 0.796f,
+                0.098f * nightScale, 0.125f * nightScale, 0.184f * nightScale,
+                daylight, sunset, rain, stormDesat, rainMul);
+        computeStop(stopMid, MID_R, MID_G, MID_B,
+                0.780f, 0.804f, 0.910f,
+                0.176f * nightScale, 0.216f * nightScale, 0.298f * nightScale,
+                daylight, sunset, rain, stormDesat, rainMul);
+        computeStop(stopSunlit, SUNLIT_R, SUNLIT_G, SUNLIT_B,
+                1.000f, 0.851f, 0.675f,
+                0.360f * nightScale, 0.416f * nightScale, 0.545f * nightScale,
+                daylight, sunset, rain, stormDesat, rainMul);
+    }
 
-        for (int face = 0; face < FACE_COUNT; face++) {
-            float nx = FACE_NX[face];
-            float ny = FACE_NY[face];
-            float nz = FACE_NZ[face];
+    private static void computeStop(float[] out, float dayR, float dayG, float dayB,
+                                    float sunSetR, float sunSetG, float sunSetB,
+                                    float nightR, float nightG, float nightB,
+                                    float daylight, float sunset,
+                                    float rain, float stormDesat, float rainMul) {
+        float r = dayR;
+        float g = dayG;
+        float b = dayB;
+        if (sunset > 0.001f) {
+            float mix = sunset * 0.84f;
+            r = lerp(r, sunSetR, mix);
+            g = lerp(g, sunSetG, mix);
+            b = lerp(b, sunSetB, mix);
+        }
+        r = lerp(nightR, r, daylight);
+        g = lerp(nightG, g, daylight);
+        b = lerp(nightB, b, daylight);
 
-            float baseR, baseG, baseB;
-            float sunExposure;
-            if (ny > 0f) {
-                baseR = TOP_R;
-                baseG = TOP_G;
-                baseB = TOP_B;
-                sunExposure = 0.85f;
-            } else if (ny < 0f) {
-                baseR = BOTTOM_R;
-                baseG = BOTTOM_G;
-                baseB = BOTTOM_B;
-                sunExposure = 0.10f;
-            } else {
-                // Map side alignment with key azimuth smoothly to [0..1] between shaded (#C5DBF8)
-                // and sunlit (#E4F0FF), keeping perpendicular faces subtly separated for crisp cubes.
-                float dot = nx * sunHx + nz * sunHz;
-                float sideLight = clamp01((dot + 0.774f) / 1.548f);
-                baseR = lerp(SHADED_R, SUNLIT_R, sideLight);
-                baseG = lerp(SHADED_G, SUNLIT_G, sideLight);
-                baseB = lerp(SHADED_B, SUNLIT_B, sideLight);
-                sunExposure = sideLight;
-            }
+        if (rain > 0.01f) {
+            float lum = r * 0.30f + g * 0.59f + b * 0.11f;
+            r = lerp(r, lum * 0.94f, stormDesat) * rainMul;
+            g = lerp(g, lum * 0.97f, stormDesat) * rainMul;
+            b = lerp(b, lum * 1.03f, stormDesat) * rainMul;
+        }
+        out[0] = clamp01(r);
+        out[1] = clamp01(g);
+        out[2] = clamp01(b);
+    }
 
-            // Smooth sunrise/sunset shift (zero effect at noon when sunset == 0).
-            if (sunset > 0.001f) {
-                float targetR = lerp(twiR, warmR, sunExposure);
-                float targetG = lerp(twiG, warmG, sunExposure);
-                float targetB = lerp(twiB, warmB, sunExposure);
-                float mix = sunset * 0.72f;
-                baseR = lerp(baseR, targetR, mix);
-                baseG = lerp(baseG, targetG, mix);
-                baseB = lerp(baseB, targetB, mix);
-            }
-
-            // Cool moonlight shift at night (zero effect at noon when daylight == 1).
-            float nightCoolR = lerp(0.84f, 1.00f, daylight);
-            float nightCoolG = lerp(0.90f, 1.00f, daylight);
-            float nightCoolB = lerp(1.04f, 1.00f, daylight);
-            baseR *= brightness * nightCoolR;
-            baseG *= brightness * nightCoolG;
-            baseB *= brightness * nightCoolB;
-
-            // Rain-only storm darkening & slight cool overcast desaturation.
-            if (rain > 0.01f) {
-                float lum = baseR * 0.30f + baseG * 0.59f + baseB * 0.11f;
-                baseR = lerp(baseR, lum * 0.94f, stormDesat) * rainMul;
-                baseG = lerp(baseG, lum * 0.97f, stormDesat) * rainMul;
-                baseB = lerp(baseB, lum * 1.03f, stormDesat) * rainMul;
-            }
-
-            for (int ao = 0; ao < AO_LEVELS; ao++) {
-                int idx = face * AO_LEVELS + ao;
-                float r = clamp01(baseR * AO_MUL_R[ao]);
-                float g = clamp01(baseG * AO_MUL_G[ao]);
-                float b = clamp01(baseB * AO_MUL_B[ao]);
-                lutR[idx] = r;
-                lutG[idx] = g;
-                lutB[idx] = b;
-                lutPackedRgba[idx] = packRgba(r, g, b);
+    private void putLitVertex(ByteBuffer bytes, float vx, float vy, float vz,
+                              float light, float dirMul, float opacity, boolean isEdge,
+                              boolean needsFog, float distSq, float fogStart, float fadeBand,
+                              float fogR, float fogG, float fogB) {
+        float l = clamp01(light);
+        float cr, cg, cb;
+        if (l <= 0.5f) {
+            float t = l * 2f;
+            cr = lerp(stopShadow[0], stopMid[0], t) * dirMul;
+            cg = lerp(stopShadow[1], stopMid[1], t) * dirMul;
+            cb = lerp(stopShadow[2], stopMid[2], t) * dirMul;
+        } else {
+            float t = (l - 0.5f) * 2f;
+            cr = lerp(stopMid[0], stopSunlit[0], t) * dirMul;
+            cg = lerp(stopMid[1], stopSunlit[1], t) * dirMul;
+            cb = lerp(stopMid[2], stopSunlit[2], t) * dirMul;
+        }
+        float alpha = isEdge ? opacity : 1.0f;
+        if (needsFog) {
+            float dist = (float) Math.sqrt(distSq);
+            float ft = clamp01((dist - fogStart) / fadeBand);
+            float fogFactor = ft * ft * (3f - 2f * ft);
+            cr = cr + (fogR - cr) * fogFactor;
+            cg = cg + (fogG - cg) * fogFactor;
+            cb = cb + (fogB - cb) * fogFactor;
+            if (isEdge) {
+                alpha = opacity * (1f - fogFactor * 0.92f);
             }
         }
-    }
-
-    private static int shadeLutIndex(float code) {
-        int idx = (int) (code + 0.5f);
-        if (idx < 0) return 0;
-        if (idx >= LUT_SIZE) return LUT_SIZE - 1;
-        return idx;
-    }
-
-    private static void putFoggedVertex(ByteBuffer bytes, float vx, float vy, float vz,
-                                        float distSq, float fogStart, float fadeBand,
-                                        float cr, float cg, float cb,
-                                        float fogR, float fogG, float fogB) {
-        float dist = (float) Math.sqrt(distSq);
-        float t = clamp01((dist - fogStart) / fadeBand);
-        float fogFactor = t * t * (3f - 2f * t);
-        float r = cr + (fogR - cr) * fogFactor;
-        float g = cg + (fogG - cg) * fogFactor;
-        float b = cb + (fogB - cb) * fogFactor;
         bytes.putFloat(vx);
         bytes.putFloat(vy);
         bytes.putFloat(vz);
-        bytes.putInt(packRgba(r, g, b));
+        bytes.putInt(packRgba(cr, cg, cb, alpha));
     }
 
-    private static int packRgba(float r, float g, float b) {
+    private static int clampFaceDir(float v) {
+        int f = (int) (v + 0.5f);
+        if (f < 0) return 0;
+        if (f >= CloudMesher.FACE_COUNT) return CloudMesher.FACE_COUNT - 1;
+        return f;
+    }
+
+    private static int packRgba(float r, float g, float b, float a) {
         int ir = (int) (clamp01(r) * 255f + 0.5f);
         int ig = (int) (clamp01(g) * 255f + 0.5f);
         int ib = (int) (clamp01(b) * 255f + 0.5f);
+        int ia = (int) (clamp01(a) * 255f + 0.5f);
         if (LITTLE_ENDIAN) {
-            return (0xFF << 24) | (ib << 16) | (ig << 8) | ir;
+            return (ia << 24) | (ib << 16) | (ig << 8) | ir;
         }
-        return (ir << 24) | (ig << 16) | (ib << 8) | 0xFF;
+        return (ir << 24) | (ig << 16) | (ib << 8) | ia;
     }
 
     /**
@@ -650,8 +667,8 @@ public final class CloudRenderer {
         float fallbackSkyG = lerp(0.07f, lerp(0.66f, 0.50f, sunset), daylight);
         float fallbackSkyB = lerp(0.14f, lerp(1.00f, 0.44f, sunset), daylight);
 
-        float fallbackHorizonR = lerp(0.05f, lerp(0.75f, 0.88f, sunset), daylight);
-        float fallbackHorizonG = lerp(0.07f, lerp(0.85f, 0.62f, sunset), daylight);
+        float fallbackHorizonR = lerp(0.05f, lerp(0.78f, 0.88f, sunset), daylight);
+        float fallbackHorizonG = lerp(0.07f, lerp(0.87f, 0.62f, sunset), daylight);
         float fallbackHorizonB = lerp(0.13f, lerp(1.00f, 0.48f, sunset), daylight);
 
         boolean hasSky = false;
@@ -678,9 +695,9 @@ public final class CloudRenderer {
         }
 
         if (hasSky) {
-            outFog[0] = clamp01(lerp(outSky[0], fallbackHorizonR, 0.48f));
-            outFog[1] = clamp01(lerp(outSky[1], fallbackHorizonG, 0.48f));
-            outFog[2] = clamp01(lerp(outSky[2], fallbackHorizonB, 0.48f));
+            outFog[0] = clamp01(lerp(outSky[0], fallbackHorizonR, 0.60f));
+            outFog[1] = clamp01(lerp(outSky[1], fallbackHorizonG, 0.60f));
+            outFog[2] = clamp01(lerp(outSky[2], fallbackHorizonB, 0.60f));
         } else {
             outFog[0] = fallbackHorizonR;
             outFog[1] = fallbackHorizonG;
@@ -803,6 +820,11 @@ public final class CloudRenderer {
 
     private static Minecraft mc() {
         return Minecraft.getInstance();
+    }
+
+    private static int floor(float value) {
+        int i = (int) value;
+        return value < i ? i - 1 : i;
     }
 
     private static float clamp(float v, float min, float max) {

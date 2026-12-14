@@ -16,8 +16,8 @@ public class CloudSettings {
     public int layers = 5;
     /** Coverage: fraction of sky the noise field turns into clouds (higher = fewer clouds). */
     public float density = 0.55f;
-    /** Render radius in blocks; clouds fade into fog at this distance. */
-    public float cloudDistance = 768f;
+    /** Render radius in blocks; clouds continue to the horizon and fade into haze. */
+    public float cloudDistance = 1536f;
     /** Drift speed in blocks per second. */
     public float windSpeed = 3.0f;
     /** Base opacity of cloud faces. */
@@ -42,6 +42,6 @@ public class CloudSettings {
     }
 
     public int maxVolumeLayers() {
-        return Math.max(5, Math.min(40, layers));
+        return Math.max(5, Math.min(64, layers));
     }
 }
