@@ -20,19 +20,19 @@ public final class FabricConfig {
         Path file = FabricLoader.getInstance().getConfigDir().resolve("cloudscape.json");
         CloudSettings settings = new CloudSettings();
         settings.baseY = 192;
-        settings.cellSizeXZ = 2;
-        settings.cellSizeY = 2;
-        settings.layers = 140;
+        settings.cellSizeXZ = 4;
+        settings.cellSizeY = 4;
+        settings.layers = 51;
         settings.cloudDistance = 1536f;
         settings.alpha = 1f;
         try {
             if (Files.exists(file)) {
                 CloudSettings loaded = GSON.fromJson(Files.readString(file), CloudSettings.class);
                 if (loaded != null) {
-                    if (loaded.cellSizeXZ == 4 && loaded.cellSizeY == 4 && loaded.layers == 51) {
-                        loaded.cellSizeXZ = 2;
-                        loaded.cellSizeY = 2;
-                        loaded.layers = 140;
+                    if (loaded.cellSizeXZ == 2 && loaded.cellSizeY == 2 && loaded.layers == 140) {
+                        loaded.cellSizeXZ = 4;
+                        loaded.cellSizeY = 4;
+                        loaded.layers = 51;
                         Files.writeString(file, GSON.toJson(loaded));
                     }
                     settings = loaded;

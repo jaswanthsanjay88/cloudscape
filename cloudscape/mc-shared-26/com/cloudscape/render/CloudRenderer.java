@@ -53,10 +53,10 @@ public final class CloudRenderer {
     private static final float[] FACE_NY = {1f, -1f, 0f, 0f, 0f, 0f};
     private static final float[] FACE_NZ = {0f, 0f, 0f, 0f, 1f, -1f};
 
-    /** Exact Noon palette: sunlit rim/top #FFFFFF, mid #E4F0FE, hollow/underside #C4DCF8. */
+    /** Exact Noon palette: sunlit #FFFFFF, mid #DDEBFA, shadow #AECBEA. */
     private static final float SUNLIT_R = 1.0000f, SUNLIT_G = 1.0000f, SUNLIT_B = 1.0000f;
-    private static final float MID_R = 228f / 255f, MID_G = 240f / 255f, MID_B = 254f / 255f;
-    private static final float SHADOW_R = 196f / 255f, SHADOW_G = 220f / 255f, SHADOW_B = 248f / 255f;
+    private static final float MID_R = 221f / 255f, MID_G = 235f / 255f, MID_B = 250f / 255f;
+    private static final float SHADOW_R = 174f / 255f, SHADOW_G = 203f / 255f, SHADOW_B = 234f / 255f;
 
     /** Conservative view-space frustum tangents used if projection matrix reflection is unavailable. */
     private static final float FALLBACK_HALF_TAN_Y = 1.25f;
@@ -199,7 +199,7 @@ public final class CloudRenderer {
         float fogEndSq = fogEnd * fogEnd;
         float fogStartSq = fogStart * fogStart;
         float fadeBand = Math.max(1f, fogEnd - fogStart);
-        float minCloudY = (s.baseY - 12f) - camYf;
+        float minCloudY = s.baseY - camYf;
         float maxCloudY = s.baseY + CloudMesher.MAX_CLOUD_HEIGHT - camYf;
 
         // Collect frustum-visible and in-range tiles.
@@ -413,7 +413,7 @@ public final class CloudRenderer {
     /**
      * Precomputes the 3-stop cloud color gradient (shadow -> mid -> sunlit) and weak
      * face-direction shading multipliers (&lt; 3% spread, strictly under 8%).
-     * Clear noon targets: sunlit #FFFFFF, mid #E4F0FE, hollow/underside #C4DCF8.
+     * Clear noon targets: sunlit #FFFFFF, mid #DDEBFA, shadow #AECBEA.
      */
     private void precomputePaletteStops(float[] solar, float daylight, float sunset,
                                         float nightBrightness, float rain, float rainDarkening) {

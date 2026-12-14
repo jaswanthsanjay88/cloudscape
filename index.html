@@ -67,20 +67,20 @@
   <script>
     const SEED = 0x5CA1E5n;
     const BASE_Y = 192;
-    const GRID_BOTTOM_Y = BASE_Y - 12;
-    const MAX_H = 280;
-    const GRID = 148;
-    const REACH = 145;
+    const MAX_H = 150;
+    const GRID = 290;
+    const REACH = 185;
     const MAX_R = 1.38;
     const MAX_R_SQ = MAX_R * MAX_R;
     const MIN_R_SQ = 0.40;
     const FOG_END = 1536;
     const FOG_START = FOG_END * 0.48;
 
-    const RAY_DIST = [3, 7, 13, 22, 34, 50];
-    const RAY_WEIGHT = [0.36, 0.40, 0.42, 0.46, 0.50, 0.54];
-    const SUN_EXTINCTION_K = 1.20;
-    const MERGE_TOL = 0.022;
+    const RAY_DIST = [5, 11, 19, 29, 42, 58];
+    const RAY_WEIGHT = [0.28, 0.34, 0.42, 0.50, 0.58, 0.66];
+    const SUN_MARCH_REACH = 60;
+    const SUN_EXTINCTION_K = 0.85;
+    const MERGE_TOL = 0.020;
     const EDGE_EPS = 0.002;
 
     const TIME_PRESETS = {
@@ -96,8 +96,8 @@
         fogCol: [0.68, 0.83, 0.99],
         groundNear: [0.68, 0.52, 0.39],
         groundFar: [0.68, 0.83, 0.99],
-        shadow: [196 / 255, 220 / 255, 248 / 255], // #C4DCF8
-        mid: [228 / 255, 240 / 255, 254 / 255],    // #E4F0FE
+        shadow: [174 / 255, 203 / 255, 234 / 255], // #AECBEA
+        mid: [221 / 255, 235 / 255, 250 / 255],    // #DDEBFA
         sunlit: [1, 1, 1],                         // #FFFFFF
       },
       sunset: {
@@ -180,16 +180,11 @@
       return lerp(a, b, fz);
     }
     function radiusScale3D(wx, wy, wz) {
-      const n1 = valueNoise3(wx / 20, wy / 16, wz / 20);
-      const n2 = valueNoise3(wx / 9.5 + 17.3, wy / 8.5 - 9.1, wz / 9.5 + 23.7);
-      const n3 = valueNoise3(wx / 4.4 + 41.7, wy / 4.2 - 13.4, wz / 4.4 + 29.1);
-      const combined = (n1 * 0.32 + n2 * 0.34 + n3 * 0.34 - 0.5) * 2.0;
+      const n1 = valueNoise3(wx / 22, wy / 18, wz / 22);
+      const n2 = valueNoise3(wx / 10 + 17.3, wy / 9 - 9.1, wz / 10 + 23.7);
+      const n3 = valueNoise3(wx / 5.0 + 41.7, wy / 4.6 - 13.4, wz / 5.0 + 29.1);
+      const combined = (n1 * 0.34 + n2 * 0.34 + n3 * 0.32 - 0.5) * 2.0;
       return 1.0 + 0.36 * combined;
-    }
-    function undersideFloor(wx, wz) {
-      const n1 = valueNoise2D(wx / 22 + 7.1, wz / 22 - 3.4);
-      const n2 = valueNoise2D(wx / 9.5 - 15.2, wz / 9.5 + 19.8);
-      return BASE_Y - 10 + (n1 * 0.60 + n2 * 0.40) * 24;
     }
     function legacyCubeJitter(ix, iy, iz) {
       let h = (Math.imul(ix, 0x27D4EB2D) ^ Math.imul(iy, 0x165667B1) ^ Math.imul(iz, 0x9E3779B9)) | 0;
@@ -207,21 +202,20 @@
       const gz1 = Math.floor((maxZ + REACH) / GRID);
       const out = [];
       const add = (ex, ey, ez, rx, ry, rz, isPuff) => {
-        const top = GRID_BOTTOM_Y + MAX_H - 4;
+        const top = BASE_Y + MAX_H - 4;
         if (ey + ry * MAX_R > top) ey = Math.max(BASE_Y + 8, top - ry * MAX_R);
         if (ex + rx * MAX_R < minX || ex - rx * MAX_R > maxX || ez + rz * MAX_R < minZ || ez - rz * MAX_R > maxZ) return;
         out.push({ ex, ey, ez, rx, ry, rz, irx: 1 / rx, iry: 1 / ry, irz: 1 / rz, isPuff });
       };
-      const emitSubLumps = (rng, px, py, pz, rx, ry, rz, count, includeUnder) => {
+      const emitSubLumps = (rng, px, py, pz, rx, ry, rz, count) => {
         for (let k = 0; k < count; k++) {
           const a = rng() * Math.PI * 2;
-          const under = includeUnder && k >= count - 2;
-          const radFrac = under ? lerp(0.20, 0.72, rng()) : lerp(0.45, 0.85, rng());
-          const yFrac = under ? lerp(-0.82, -0.35, rng()) : lerp(0.30, 0.88, rng());
-          const sFrac = lerp(0.28, 0.37, rng());
+          const radFrac = lerp(0.48, 0.86, rng());
+          const yFrac = lerp(0.14, 0.56, rng());
+          const sFrac = lerp(0.28, 0.36, rng());
           add(
             px + Math.cos(a) * rx * radFrac,
-            under ? Math.max(BASE_Y - 6, py + ry * yFrac) : Math.max(BASE_Y + 4, py + ry * yFrac),
+            Math.max(BASE_Y + 4, py + ry * yFrac),
             pz + Math.sin(a) * rz * radFrac,
             rx * sFrac, ry * sFrac, rz * sFrac, false
           );
@@ -232,128 +226,92 @@
         for (let gx = gx0; gx <= gx1; gx++) {
           let seq = 1;
           const rng = () => random3(gx, seq++, gz);
-          if (rng() < 0.28) {
-            if (stepCells >= 8) {
+          if (rng() < 0.26) {
+            if (stepCells >= 4) {
               const hCount = 1 + Math.floor(rng() * 2);
               for (let i = 0; i < hCount; i++) {
-                const hx = (gx + 0.18 + 0.64 * rng()) * GRID;
-                const hz = (gz + 0.18 + 0.64 * rng()) * GRID;
-                const rx = lerp(18, 30, rng()), rz = lerp(18, 30, rng()), ry = lerp(11, 18, rng());
-                const hy = BASE_Y + lerp(8, 20, rng());
+                const hx = (gx + 0.20 + 0.60 * rng()) * GRID;
+                const hz = (gz + 0.20 + 0.60 * rng()) * GRID;
+                const rx = lerp(24, 40, rng()), rz = lerp(24, 40, rng()), ry = lerp(12, 20, rng());
+                const hy = BASE_Y + lerp(6, 18, rng());
                 add(hx, hy, hz, rx, ry, rz, false);
               }
             }
             continue;
           }
-          const cx = (gx + 0.15 + 0.70 * rng()) * GRID;
-          const cz = (gz + 0.15 + 0.70 * rng()) * GRID;
+          const cx = (gx + 0.22 + 0.56 * rng()) * GRID;
+          const cz = (gz + 0.22 + 0.56 * rng()) * GRID;
           if (cx + REACH < minX || cx - REACH > maxX || cz + REACH < minZ || cz - REACH > maxZ) continue;
 
-          const typeRoll = rng();
-          const isTower = typeRoll < 0.36;
-          const isMedium = !isTower && typeRoll < 0.72;
-          const scaleXZ = isTower ? lerp(0.66, 0.88, rng()) : (isMedium ? lerp(0.76, 1.02, rng()) : lerp(0.46, 0.70, rng()));
-          const scaleY = isTower ? lerp(1.65, 2.20, rng()) : (isMedium ? lerp(0.72, 1.05, rng()) : lerp(0.42, 0.68, rng()));
-          const baseCount = isTower ? (3 + Math.floor(rng() * 2)) : (isMedium ? (3 + Math.floor(rng() * 3)) : (2 + Math.floor(rng() * 2)));
-          const midCount = isTower ? (5 + Math.floor(rng() * 3)) : (isMedium ? (4 + Math.floor(rng() * 3)) : (2 + Math.floor(rng() * 2)));
-          const topCount = isTower ? (8 + Math.floor(rng() * 4)) : (isMedium ? (3 + Math.floor(rng() * 3)) : (1 + Math.floor(rng() * 2)));
-          const doSubLumps = stepCells <= 2;
-          const doLightSub = stepCells === 4;
+          // Wide overlapping cloud cluster: 150-300 blocks wide and 50-120 blocks high, always wider than tall.
+          const targetWidth = lerp(155, 290, rng());
+          const maxH = Math.min(118, targetWidth * 0.72);
+          const targetHeight = lerp(52, maxH, rng());
+          const wScale = targetWidth / 220;
+          const hScale = targetHeight / 85;
+          const doSubLumps = stepCells <= 1;
 
+          // 1. Wide base of 5-8 large overlapping rounded ellipsoids.
+          const baseCount = 5 + Math.floor(rng() * 4);
           for (let i = 0; i < baseCount; i++) {
-            const angle = (i / baseCount) * Math.PI * 2 + (rng() - 0.5) * 0.85;
-            const dist = (i === 0 ? rng() * 10 : lerp(15, 34, rng())) * scaleXZ;
-            const rx = lerp(24, 34, rng()) * scaleXZ, rz = lerp(24, 34, rng()) * scaleXZ;
-            const ry = lerp(15, 24, rng()) * (isTower ? 1.15 : scaleY);
-            const ex = cx + Math.cos(angle) * dist, ey = BASE_Y + lerp(8, 20, rng()), ez = cz + Math.sin(angle) * dist;
+            const angle = i === 0
+              ? rng() * Math.PI * 2
+              : ((i - 1) / (baseCount - 1)) * Math.PI * 2 + (rng() - 0.5) * 0.65;
+            const dist = (i === 0 ? rng() * 10 : lerp(30, 62, rng())) * wScale;
+            const rx = (i === 0 ? lerp(42, 56, rng()) : lerp(34, 48, rng())) * wScale;
+            const rz = (i === 0 ? lerp(42, 56, rng()) : lerp(34, 48, rng())) * wScale;
+            const ry = (i === 0 ? lerp(22, 32, rng()) : lerp(18, 28, rng())) * hScale;
+            const ex = cx + Math.cos(angle) * dist;
+            const ey = BASE_Y + lerp(2, 11, rng());
+            const ez = cz + Math.sin(angle) * dist;
             add(ex, ey, ez, rx, ry, rz, false);
-            if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 4, true);
-            else if (doLightSub) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 1, false);
+            if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 3);
           }
-          for (let i = 0; i < midCount; i++) {
-            const angle = (i / midCount) * Math.PI * 2 + (rng() - 0.5) * 0.95;
-            const dist = lerp(8, isTower ? 28 : 36, rng()) * scaleXZ;
-            const rx = lerp(17, 27, rng()) * scaleXZ, rz = lerp(17, 27, rng()) * scaleXZ;
-            const ry = lerp(16, 25, rng()) * (isTower ? 1.35 : scaleY);
-            const ex = cx + Math.cos(angle) * dist, ey = BASE_Y + lerp(24, 54, rng()) * Math.min(1.55, scaleY), ez = cz + Math.sin(angle) * dist;
-            add(ex, ey, ez, rx, ry, rz, false);
-            if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 3, false);
-            else if (doLightSub) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 1, false);
+
+          // 2. 3-6 overlapping rounded domes of different heights on top (no cones/pointed tips/thin columns).
+          const domeCount = 3 + Math.floor(rng() * 4);
+          const baseAngle = rng() * Math.PI * 2;
+          for (let d = 0; d < domeCount; d++) {
+            const angle = baseAngle + (d / domeCount) * Math.PI * 2 + (rng() - 0.5) * 0.55;
+            const dist = (d === 0 ? lerp(8, 24, rng()) : lerp(22, 44, rng())) * wScale;
+            const heightFrac = d === 0 ? lerp(0.86, 1.00, rng()) : (d === 1 ? lerp(0.68, 0.90, rng()) : lerp(0.48, 0.80, rng()));
+            const peak = targetHeight * heightFrac;
+            const minHalfWidth = Math.max(26, peak * 0.40);
+            const rx = Math.max(minHalfWidth, lerp(34, 48, rng()) * wScale);
+            const rz = Math.max(minHalfWidth, lerp(34, 48, rng()) * wScale);
+            const ry = Math.min(peak * 0.50, lerp(20, 30, rng()) * hScale);
+            const dx = cx + Math.cos(angle) * dist;
+            const dz = cz + Math.sin(angle) * dist;
+            const ey = Math.max(BASE_Y + 14, BASE_Y + peak - ry * 1.02);
+
+            if (peak > 58) {
+              const sRy = lerp(19, 27, rng()) * hScale;
+              const sEy = BASE_Y + lerp(16, peak * 0.45, rng());
+              add(dx, sEy, dz, rx * 1.15, sRy, rz * 1.15, false);
+            }
+            add(dx, ey, dz, rx, ry, rz, false);
+            if (doSubLumps) emitSubLumps(rng, dx, ey, dz, rx, ry, rz, 3);
           }
-          if (isTower) {
-            const turretCount = 2 + Math.floor(rng() * 2);
-            const heightScale = clamp01((scaleY - 1.50) / 0.80) * 0.28 + 0.86;
-            for (let t = 0; t < turretCount; t++) {
-              const a = (t / turretCount) * Math.PI * 2 + rng() * 1.1;
-              const d = (t === 0 ? rng() * 9 : lerp(14, 25, rng())) * scaleXZ;
-              const tx = cx + Math.cos(a) * d, tz = cz + Math.sin(a) * d;
-              const peakH = (t === 0 ? lerp(175, 236, rng()) : (t === 1 ? lerp(124, 178, rng()) : lerp(88, 134, rng()))) * heightScale;
-              const startH = 42;
-              const segments = Math.max(4, Math.min(8, Math.ceil((peakH - startH) / 22)));
-              for (let seg = 0; seg < segments; seg++) {
-                const frac = segments <= 1 ? 1 : seg / (segments - 1);
-                const jitA = rng() * Math.PI * 2;
-                const jitD = lerp(0, 5.5 * (1 - 0.65 * frac), rng()) * scaleXZ;
-                const taper = 1 - 0.58 * frac;
-                const rx = lerp(16, 22, rng()) * scaleXZ * taper;
-                const rz = lerp(16, 22, rng()) * scaleXZ * taper;
-                const ry = lerp(21, 28, rng()) * (1 - 0.22 * frac);
-                const ey = BASE_Y + lerp(startH, peakH, frac);
-                const ex = tx + Math.cos(jitA) * jitD, ez = tz + Math.sin(jitA) * jitD;
-                add(ex, ey, ez, rx, ry, rz, false);
-                if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 2, false);
-              }
-            }
-          } else {
-            const turretCount = isMedium ? (1 + Math.floor(rng() * 2)) : 1;
-            const tx = [], tz = [], tb = [];
-            for (let t = 0; t < turretCount; t++) {
-              const a = (t / turretCount) * Math.PI * 2 + rng() * 1.2;
-              const d = (t === 0 ? rng() * 10 : lerp(16, 30, rng())) * scaleXZ;
-              tx.push(cx + Math.cos(a) * d); tz.push(cz + Math.sin(a) * d);
-              tb.push(t === 0 ? 1.0 : lerp(0.72, 0.94, rng()));
-            }
-            const tiers = Math.max(1, Math.floor((topCount + turretCount - 1) / turretCount));
-            for (let i = 0; i < topCount; i++) {
-              const t = i % turretCount;
-              const tier = Math.floor(i / turretCount) / Math.max(1, tiers - 1);
-              const a = rng() * Math.PI * 2;
-              const d = lerp(0, 12 * (1 - 0.45 * tier), rng()) * scaleXZ;
-              const taper = 1 - 0.28 * tier;
-              const rx = lerp(12, 20, rng()) * scaleXZ * taper;
-              const rz = lerp(12, 20, rng()) * scaleXZ * taper;
-              const ry = lerp(12, 20, rng()) * scaleY * (1 - 0.18 * tier);
-              const ex = tx[t] + Math.cos(a) * d;
-              const ey = BASE_Y + lerp(36, 92, clamp01(tier * 0.65 + rng() * 0.35)) * scaleY * tb[t];
-              const ez = tz[t] + Math.sin(a) * d;
-              add(ex, ey, ez, rx, ry, rz, false);
-              if (doSubLumps) emitSubLumps(rng, ex, ey, ez, rx, ry, rz, 2, false);
-            }
-          }
-          const clumpCount = stepCells <= 2 ? (4 + Math.floor(rng() * 3)) : 2;
-          for (let i = 0; i < clumpCount; i++) {
-            const a = (i / clumpCount) * Math.PI * 2 + (rng() - 0.5) * 0.65;
-            const hp = i % 2 === 0;
-            const dist = (hp ? lerp(22, 50, rng()) : lerp(42, 70, rng())) * scaleXZ;
-            const px = cx + Math.cos(a) * dist, pz = cz + Math.sin(a) * dist;
-            const py = hp ? BASE_Y + lerp(58, isTower ? 185 : 98, rng()) * Math.min(1.4, scaleY) : BASE_Y + lerp(14, 44, rng());
-            const lobes = 2 + Math.floor(rng() * 2);
-            for (let l = 0; l < lobes; l++) {
-              const ox = l === 0 ? 0 : lerp(-3.6, 3.6, rng());
-              const oy = l === 0 ? 0 : lerp(-2.6, 2.8, rng());
-              const oz = l === 0 ? 0 : lerp(-3.6, 3.6, rng());
-              add(px + ox, py + oy, pz + oz, lerp(3.2, 5.2, rng()), lerp(2.8, 4.6, rng()), lerp(3.2, 5.2, rng()), true);
-            }
+
+          // 3. Scattered small detached puffs around cluster edges.
+          const puffCount = doSubLumps ? (10 + Math.floor(rng() * 5)) : 3;
+          for (let i = 0; i < puffCount; i++) {
+            const a = (i / puffCount) * Math.PI * 2 + (rng() - 0.5) * 0.6;
+            const dist = lerp(52, 108, rng()) * wScale;
+            const px = cx + Math.cos(a) * dist;
+            const pz = cz + Math.sin(a) * dist;
+            const py = BASE_Y + lerp(4, targetHeight * 0.82, rng());
+            add(px, py, pz, lerp(3.8, 7.2, rng()), lerp(3.5, 6.8, rng()), lerp(3.8, 7.2, rng()), true);
           }
         }
       }
       return out;
     }
 
-    function evaluateColumnPoint(wx, wy, wz, localFloor, colElls, ells, sx, sy, sz) {
-      if (wy < localFloor) return null;
+    function evaluateColumnPoint(wx, wy, wz, colElls, ells, sx, sy, sz) {
+      if (wy < BASE_Y) return null;
       let ev = false, rSq = 1, res = 0;
-      let bestCoreIdx = -1, bestCoreD2 = 1e9, nearCore1D2 = 1e9, nearCore2D2 = 1e9;
+      let bestCoreIdx = -1, bestCoreD2 = 1e9;
       let bestPuffIdx = -1, bestPuffD2 = 1e9;
       for (let c = 0; c < colElls.length; c++) {
         const i = colElls[c];
@@ -361,10 +319,6 @@
         const dx = (wx - e.ex) * e.irx, dy = (wy - e.ey) * e.iry, dz = (wz - e.ez) * e.irz;
         const d2 = dx * dx + dy * dy + dz * dz;
         if (d2 > MAX_R_SQ) continue;
-        if (!e.isPuff) {
-          if (d2 < nearCore1D2) { nearCore2D2 = nearCore1D2; nearCore1D2 = d2; }
-          else if (d2 < nearCore2D2) { nearCore2D2 = d2; }
-        }
         let inside = false;
         if (d2 < MIN_R_SQ) {
           inside = true;
@@ -385,32 +339,28 @@
       const best = ells[res === 2 ? bestCoreIdx : bestPuffIdx];
       const dx = (wx - best.ex) * best.irx, dy = (wy - best.ey) * best.iry, dz = (wz - best.ez) * best.irz;
       const invLen = 1 / Math.max(0.15, Math.hypot(dx, dy, dz));
-      const lumpTop = clamp01((dy + 0.35) / 1.00);
-      const lumpSun = clamp01(((dx * sx + dy * sy + dz * sz) * invLen) * 0.62 + 0.48);
-      const d2Ref = res === 2 ? bestCoreD2 : bestPuffD2;
-      const rimRadial = clamp01((d2Ref - 0.50) / 0.48);
-      const creaseDepth = res === 2 ? clamp01((1.28 - nearCore2D2) / 0.52) : 0;
-      const underBelly = dy < -0.15 ? 0.10 * (1 - creaseDepth) * rimRadial : 0;
+      const lumpTop = clamp01((dy + 0.45) / 1.05);
+      const lumpSun = clamp01(((dx * sx + dy * sy + dz * sz) * invLen) * 0.55 + 0.55);
       return {
         kind: res,
-        lump: clamp01(0.50 * lumpTop + 0.32 * lumpSun + 0.18 * rimRadial + underBelly - 0.34 * creaseDepth),
+        lump: 0.65 * lumpTop + 0.35 * lumpSun,
       };
     }
 
-    // Build tile geometry once with LOD step (2 -> 4 -> 8 -> 16 blocks) so near clouds have 2-block detail.
+    // Build tile geometry once with LOD step (4 -> 8 -> 16 blocks).
     const TILE_SIZE = 128;
-    const TILE_R = 10;
+    const TILE_R = 11;
     const tileCache = [];
 
     function buildTileGeometry() {
       if (tileCache.length) return;
-      for (let rz = -2; rz <= TILE_R; rz++) {
+      for (let rz = -3; rz <= TILE_R; rz++) {
         for (let rx = -TILE_R; rx <= TILE_R; rx++) {
           const tcx = rx * TILE_SIZE + 64, tcz = rz * TILE_SIZE + 64;
           if (tcx * tcx + tcz * tcz > (FOG_END + 96) * (FOG_END + 96)) continue;
           const cheb = Math.max(Math.abs(rx), Math.abs(rz + 1));
-          const step = cheb <= 1 ? 2 : (cheb <= 3 ? 4 : (cheb <= 6 ? 8 : 16));
-          const stepCells = step / 2;
+          const step = cheb <= 2 ? 4 : (cheb <= 5 ? 8 : 16);
+          const stepCells = step / 4;
           const n = TILE_SIZE / step;
           const pad = 1;
           const w = n + pad * 2;
@@ -431,26 +381,21 @@
               const wx = ox + (x + 0.5) * step;
               const gx = x + pad;
               const colElls = [];
-              let minY = 1e9, maxY = -1e9;
+              let maxY = -1e9;
               for (let i = 0; i < ells.length; i++) {
                 const e = ells[i];
                 const dx = (wx - e.ex) * e.irx, dz = (wz - e.ez) * e.irz;
                 if (dx * dx + dz * dz <= MAX_R_SQ) {
                   colElls.push(i);
-                  const top = e.ey + e.ry * MAX_R, bot = e.ey - e.ry * MAX_R;
+                  const top = e.ey + e.ry * MAX_R;
                   if (top > maxY) maxY = top;
-                  if (bot < minY) minY = bot;
                 }
               }
-              if (!colElls.length || maxY < GRID_BOTTOM_Y) continue;
-              const localFloor = undersideFloor(wx, wz);
-              const colMinY = Math.max(localFloor, minY);
-              if (maxY < colMinY) continue;
-              const startL = Math.max(0, Math.floor((colMinY - GRID_BOTTOM_Y) / step));
-              const topL = Math.min(ny, Math.ceil((maxY - GRID_BOTTOM_Y) / step));
-              for (let y = startL; y < topL; y++) {
-                const wy = GRID_BOTTOM_Y + (y + 0.5) * step;
-                const pt = evaluateColumnPoint(wx, wy, wz, localFloor, colElls, ells, 0, 1, 0.08);
+              if (!colElls.length || maxY < BASE_Y) continue;
+              const topL = Math.min(ny, Math.ceil((maxY - BASE_Y) / step));
+              for (let y = 0; y < topL; y++) {
+                const wy = BASE_Y + (y + 0.5) * step;
+                const pt = evaluateColumnPoint(wx, wy, wz, colElls, ells, 0, 1, 0.08);
                 if (pt) {
                   const vi = idx(gx, y, gz);
                   occ[vi] = pt.kind;
@@ -461,20 +406,6 @@
             }
           }
           if (!any) continue;
-
-          // Remove single isolated 1-cube specks in interior so puffs stay 5-20 cube clumps.
-          const isO = (xx, yy, zz) => xx >= 0 && xx < w && zz >= 0 && zz < w && yy >= 0 && yy < ny && occ[idx(xx, yy, zz)] !== 0;
-          for (let y = 0; y < ny; y++) {
-            for (let z = 0; z < n; z++) {
-              const gz = z + pad;
-              for (let x = 0; x < n; x++) {
-                const gx = x + pad, vi = idx(gx, y, gz);
-                if (occ[vi] && !isO(gx,y+1,gz) && !isO(gx,y-1,gz) && !isO(gx+1,y,gz) && !isO(gx-1,y,gz) && !isO(gx,y,gz+1) && !isO(gx,y,gz-1)) {
-                  occ[vi] = 0;
-                }
-              }
-            }
-          }
           tileCache.push({ ox, oz, step, stepCells, n, pad, w, ny, occ, lumpArr });
         }
       }
@@ -645,7 +576,7 @@
           }
         };
         for (let y = 0; y < ny; y++) {
-          const y0 = GRID_BOTTOM_Y + y * step, y1 = y0 + step, cy = (y0 + y1) * 0.5;
+          const y0 = BASE_Y + y * step, y1 = y0 + step, cy = (y0 + y1) * 0.5;
           for (let z = 0; z < n; z++) {
             const z0 = oz + z * step, z1 = z0 + step, cz = (z0 + z1) * 0.5, gz = z + pad;
             for (let x = 0; x < n; x++) {
@@ -723,15 +654,15 @@
         const idx = (x, y, z) => (y * w + z) * w + x;
         const isO = (xx, yy, zz) => xx >= 0 && xx < w && zz >= 0 && zz < w && yy >= 0 && yy < ny && occ[idx(xx, yy, zz)] !== 0;
         const sunElls = gather(
-          ox - pad * step + Math.min(0, SUN_DIR[0] * 54),
-          ox + (n + pad) * step + Math.max(0, SUN_DIR[0] * 54),
-          oz - pad * step + Math.min(0, SUN_DIR[2] * 54),
-          oz + (n + pad) * step + Math.max(0, SUN_DIR[2] * 54),
+          ox - pad * step + Math.min(0, SUN_DIR[0] * SUN_MARCH_REACH),
+          ox + (n + pad) * step + Math.max(0, SUN_DIR[0] * SUN_MARCH_REACH),
+          oz - pad * step + Math.min(0, SUN_DIR[2] * SUN_MARCH_REACH),
+          oz + (n + pad) * step + Math.max(0, SUN_DIR[2] * SUN_MARCH_REACH),
           stepCells
         );
         const raw = new Float32Array(w * w * ny);
         for (let y = 0; y < ny; y++) {
-          const wy = GRID_BOTTOM_Y + (y + 0.5) * step;
+          const wy = BASE_Y + (y + 0.5) * step;
           for (let z = 0; z < n; z++) {
             const gz = z + pad, wz = oz + (z + 0.5) * step;
             for (let x = 0; x < n; x++) {
@@ -744,7 +675,7 @@
                 const px = wx + SUN_DIR[0] * RAY_DIST[s];
                 const py = wy + SUN_DIR[1] * RAY_DIST[s];
                 const pz = wz + SUN_DIR[2] * RAY_DIST[s];
-                if (py < GRID_BOTTOM_Y) continue;
+                if (py < BASE_Y) continue;
                 let minD2 = 100;
                 for (let ei = 0; ei < sunElls.length; ei++) {
                   const e = sunElls[ei];
@@ -756,11 +687,7 @@
               }
               const sunLight = Math.exp(-SUN_EXTINCTION_K * filled);
               const lump = lumpArr[i];
-              const skyRim = !isO(gx, y + 1, gz) || (y + 2 < ny && !isO(gx, y + 2, gz));
-              const sideRim = !isO(gx+1,y,gz) || !isO(gx-1,y,gz) || !isO(gx,y,gz+1) || !isO(gx,y,gz-1);
-              let rimBoost = (skyRim ? 0.18 : (sideRim ? 0.11 * sunLight : 0)) * clamp01(lump * 1.15);
-              if (wy <= BASE_Y + 10 && !isO(gx, y - 1, gz)) rimBoost *= 0.25;
-              raw[i] = clamp01(0.05 + 0.54 * sunLight * (0.26 + 0.74 * lump) + 0.36 * lump + rimBoost);
+              raw[i] = clamp01(0.10 + 0.48 * sunLight * (0.38 + 0.62 * lump) + 0.44 * lump);
             }
           }
         }
@@ -799,7 +726,7 @@
               }
             }
             if (!anyM) continue;
-            const py = GRID_BOTTOM_Y + (y + cyPl) * step;
+            const py = BASE_Y + (y + cyPl) * step;
             for (let z = 0; z < n; z++) {
               for (let x = 0; x < n; x++) {
                 const v = mask[z * n + x];
@@ -868,7 +795,7 @@
                 }
                 for (let dy = 0; dy < rh; dy++) for (let dz = 0; dz < rw; dz++) mask[(y + dy) * n + z + dz] = 0;
                 const z0 = oz + z * step - EDGE_EPS, z1 = oz + (z + rw) * step + EDGE_EPS;
-                const y0 = GRID_BOTTOM_Y + y * step - EDGE_EPS, y1 = GRID_BOTTOM_Y + (y + rh) * step + EDGE_EPS;
+                const y0 = BASE_Y + y * step - EDGE_EPS, y1 = BASE_Y + (y + rh) * step + EDGE_EPS;
                 const dst = v === 2 ? edgeVerts : coreVerts, op = v === 2 ? 0.70 : 1.0;
                 const l00 = corners[(y * n + z) * 4];
                 const l10 = corners[(y * n + z + rw - 1) * 4 + 1];
@@ -921,7 +848,7 @@
                 }
                 for (let dy = 0; dy < rh; dy++) for (let dx = 0; dx < rw; dx++) mask[(y + dy) * n + x + dx] = 0;
                 const x0 = ox + x * step - EDGE_EPS, x1 = ox + (x + rw) * step + EDGE_EPS;
-                const y0 = GRID_BOTTOM_Y + y * step - EDGE_EPS, y1 = GRID_BOTTOM_Y + (y + rh) * step + EDGE_EPS;
+                const y0 = BASE_Y + y * step - EDGE_EPS, y1 = BASE_Y + (y + rh) * step + EDGE_EPS;
                 const dst = v === 2 ? edgeVerts : coreVerts, op = v === 2 ? 0.70 : 1.0;
                 const l00 = corners[(y * n + x) * 4];
                 const l10 = corners[(y * n + x + rw - 1) * 4 + 1];
@@ -1030,12 +957,12 @@
       gl.viewport(0, 0, w, h);
 
       const cam = mode === "ground"
-        ? { x: 24, y: 120, z: -210, pitch: 0.16, yaw: -0.02 }
+        ? { x: 18, y: 112, z: -240, pitch: 0.22, yaw: -0.05 }
         : mode === "overhead"
-        ? { x: 42, y: 126, z: -48, pitch: 0.88, yaw: 0.18 }
+        ? { x: -160, y: 410, z: -260, pitch: -0.52, yaw: 0.42 }
         : mode === "side"
-        ? { x: -48, y: 268, z: -155, pitch: 0.04, yaw: 0.16 }
-        : { x: 10, y: 148, z: -175, pitch: 0.14, yaw: -0.04 };
+        ? { x: -210, y: 245, z: -180, pitch: 0.02, yaw: 0.56 }
+        : { x: 320, y: 230, z: -220, pitch: 0.05, yaw: -0.62 };
 
       const fovY = 72 * Math.PI / 180;
       const proj = mat4Perspective(fovY, w / h, 4, 2600);
