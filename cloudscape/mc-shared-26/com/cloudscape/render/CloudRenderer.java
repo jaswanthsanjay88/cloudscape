@@ -31,10 +31,10 @@ import java.util.List;
  * Loader-neutral solid + soft-edge render loop for MC 26.x (renderpearl draw path).
  * <p>
  * Frustum-culls cloud tiles, sorts visible tiles near-to-far for Early-Z,
- * shades each vertex from pre-baked sun-raymarched volumetric light + height
- * ambient through the 3-stop noon palette (#B7CBEA shadow -> #E3EEFC mid ->
- * #FFFFFF sunlit) with subtle face-direction shading (&lt; 8% spread), fades
- * distant clouds smoothly into the horizon colour, and renders outer edge puffs
+ * shades each vertex from per-lump volumetric lighting + voxel crevice AO
+ * through the 3-stop noon palette (#AECBEA shadow -> #DDEBFA mid ->
+ * #FFFFFF sunlit) with very weak face-direction shading (&lt; 3% spread), fades
+ * distant clouds smoothly into the sky's blue, and renders outer edge puffs
  * at ~70% opacity using a depth pre-pass so inner cube faces never show.
  */
 public final class CloudRenderer {
@@ -53,10 +53,10 @@ public final class CloudRenderer {
     private static final float[] FACE_NY = {1f, -1f, 0f, 0f, 0f, 0f};
     private static final float[] FACE_NZ = {0f, 0f, 0f, 0f, 1f, -1f};
 
-    /** Exact Noon palette: sunlit #FFFFFF, mid #E3EEFC, shadow #B7CBEA. */
+    /** Exact Noon palette: lit #FFFFFF, mid #DDEBFA, shadow #AECBEA (no cream/grey tint). */
     private static final float SUNLIT_R = 1.0000f, SUNLIT_G = 1.0000f, SUNLIT_B = 1.0000f;
-    private static final float MID_R = 227f / 255f, MID_G = 238f / 255f, MID_B = 252f / 255f;
-    private static final float SHADOW_R = 183f / 255f, SHADOW_G = 203f / 255f, SHADOW_B = 234f / 255f;
+    private static final float MID_R = 221f / 255f, MID_G = 235f / 255f, MID_B = 250f / 255f;
+    private static final float SHADOW_R = 174f / 255f, SHADOW_G = 203f / 255f, SHADOW_B = 234f / 255f;
 
     /** Conservative view-space frustum tangents used if projection matrix reflection is unavailable. */
     private static final float FALLBACK_HALF_TAN_Y = 1.25f;
@@ -255,8 +255,8 @@ public final class CloudRenderer {
         coreBytes.clear();
         edgeBytes.clear();
 
-        float daylight = smoothstep(-0.25f, 0.02f, solarDir[1]);
-        float sunset = clamp01(1f - Math.abs(solarDir[1]) / 0.42f) * smoothstep(-0.22f, 0.02f, solarDir[1]);
+        float daylight = smoothstep(-0.22f, 0.04f, solarDir[1]);
+        float sunset = clamp01(1f - Math.abs(solarDir[1]) / 0.24f) * smoothstep(-0.20f, 0.01f, solarDir[1]);
         float nightBrightness = clamp01(s.nightBrightness);
         float rain = resolveRainLevel(level);
         float rainDarkening = clamp01(s.rainDarkening);
@@ -412,8 +412,8 @@ public final class CloudRenderer {
 
     /**
      * Precomputes the 3-stop cloud color gradient (shadow -> mid -> sunlit) and weak
-     * face-direction shading multipliers (&lt; 6% spread, strictly under 8%).
-     * Clear noon targets: sunlit #FFFFFF, mid #E3EEFC, shadow #B7CBEA.
+     * face-direction shading multipliers (&lt; 3% spread, strictly under 8%).
+     * Clear noon targets: sunlit #FFFFFF, mid #DDEBFA, shadow #AECBEA.
      */
     private void precomputePaletteStops(float[] solar, float daylight, float sunset,
                                         float nightBrightness, float rain, float rainDarkening) {
@@ -425,10 +425,10 @@ public final class CloudRenderer {
         float sunNy = keyY / keyLen;
         float sunNz = keyZ / keyLen;
 
-        // Very weak face-direction shading: [0.945 .. 1.000] -> 5.5% difference (< 8%).
+        // Very weak face-direction shading: [0.975 .. 1.000] -> 2.5% difference (< 8%, no grey tint).
         for (int f = 0; f < CloudMesher.FACE_COUNT; f++) {
             float dot = FACE_NX[f] * sunNx + FACE_NY[f] * sunNy + FACE_NZ[f] * sunNz;
-            dirBias[f] = 0.945f + 0.055f * (0.5f + 0.5f * dot);
+            dirBias[f] = 0.975f + 0.025f * (0.5f + 0.5f * dot);
         }
 
         float rainMul = rain > 0.01f ? (1f - rainDarkening * 0.65f * rain) : 1f;
@@ -691,13 +691,19 @@ public final class CloudRenderer {
         }
 
         if (tryReadLiveFogColor(state, outFog) && (outFog[0] + outFog[1] + outFog[2] > 0.02f || daylight <= 0.05f)) {
+            if (hasSky && daylight > 0.35f) {
+                // Fade distant clouds into the sky's blue rather than washed-out white fog.
+                outFog[0] = clamp01(lerp(outFog[0], outSky[0], 0.62f));
+                outFog[1] = clamp01(lerp(outFog[1], outSky[1], 0.62f));
+                outFog[2] = clamp01(lerp(outFog[2], outSky[2], 0.62f));
+            }
             return;
         }
 
         if (hasSky) {
-            outFog[0] = clamp01(lerp(outSky[0], fallbackHorizonR, 0.60f));
-            outFog[1] = clamp01(lerp(outSky[1], fallbackHorizonG, 0.60f));
-            outFog[2] = clamp01(lerp(outSky[2], fallbackHorizonB, 0.60f));
+            outFog[0] = clamp01(lerp(outSky[0], fallbackHorizonR, 0.28f));
+            outFog[1] = clamp01(lerp(outSky[1], fallbackHorizonG, 0.28f));
+            outFog[2] = clamp01(lerp(outSky[2], fallbackHorizonB, 0.28f));
         } else {
             outFog[0] = fallbackHorizonR;
             outFog[1] = fallbackHorizonG;

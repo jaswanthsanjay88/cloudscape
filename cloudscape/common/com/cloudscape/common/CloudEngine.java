@@ -285,37 +285,27 @@ public final class CloudEngine {
     }
 
     /**
-     * Selects LOD voxel step (1 = 4-block near, 2 = 8-block mid, 4 = 16-block far,
-     * 8 = 32-block horizon) with one-tile hysteresis so moving along a ring boundary
-     * does not thrash while keeping distant horizon clouds lightweight at 130+ FPS.
+     * Selects LOD voxel step (1 = 4-block near, 2 = 8-block mid, 4 = 16-block far/horizon)
+     * with one-tile hysteresis so moving along a ring boundary does not thrash while
+     * keeping distant small horizon clouds visible and lightweight at 130+ FPS.
      */
     public static int desiredLod(int chebDist, int currentLod) {
         if (currentLod == 1) {
             if (chebDist <= 3) return 1;
-            if (chebDist <= 4) return 2;
-            return chebDist <= 6 ? 4 : 8;
+            return chebDist <= 5 ? 2 : 4;
         }
         if (currentLod == 2) {
             if (chebDist <= 1) return 1;
-            if (chebDist <= 5) return 2;
-            return chebDist <= 6 ? 4 : 8;
+            return chebDist <= 5 ? 2 : 4;
         }
         if (currentLod == 4) {
             if (chebDist <= 1) return 1;
             if (chebDist <= 3) return 2;
-            if (chebDist <= 7) return 4;
-            return 8;
-        }
-        if (currentLod == 8) {
-            if (chebDist <= 1) return 1;
-            if (chebDist <= 3) return 2;
-            if (chebDist <= 5) return 4;
-            return 8;
+            return 4;
         }
         if (chebDist <= 2) return 1;
         if (chebDist <= 4) return 2;
-        if (chebDist <= 6) return 4;
-        return 8;
+        return 4;
     }
 
     /** Rebuilds up to {@code budget} stale regions per call to spread the cost across frames. */
