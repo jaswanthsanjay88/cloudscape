@@ -30,10 +30,23 @@ public class CloudSettings {
     public boolean respectOptiFine = true;
     /** Force the vanilla "Clouds" video setting to OFF while this mod's clouds are active. */
     public boolean forceVanillaCloudsOff = true;
+    /** Enable Iris / Oculus shader compatibility (shadow-pass guard, pipeline mapping, shader-safe fog). */
+    public boolean shaderSupport = true;
+    /** When true, stand aside if an Iris / Oculus shaderpack is active so shaderpack clouds win. */
+    public boolean yieldToShaderClouds = false;
+    /** Enable Distant Horizons LOD compatibility. */
+    public boolean distantHorizonsSupport = true;
+    /** Enable Voxy LOD compatibility. */
+    public boolean voxySupport = true;
+    /** Suppress Distant Horizons' built-in cloud layer while PixlSky renders. */
+    public boolean disableLodModClouds = true;
+    /** Cloud distance override when Voxy or Distant Horizons is active (<= 0 uses auto LOD horizon). */
+    public float lodCloudDistance = 0f;
 
     /** Render radius measured in mesher regions. */
     public int regionRadius() {
-        int cells = Math.max(1, (int) Math.ceil(cloudDistance / Math.max(1, cellSizeXZ)));
+        float dist = ModCompat.effectiveCloudDistance(this, 1536f);
+        int cells = Math.max(1, (int) Math.ceil(dist / Math.max(1, cellSizeXZ)));
         return Math.max(1, (int) Math.ceil(cells / (float) 8));
     }
 

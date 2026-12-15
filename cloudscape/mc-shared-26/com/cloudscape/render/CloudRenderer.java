@@ -3,6 +3,7 @@ package com.cloudscape.render;
 import com.cloudscape.common.CloudEngine;
 import com.cloudscape.common.CloudMesher;
 import com.cloudscape.common.CloudSettings;
+import com.cloudscape.common.ModCompat;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.commands.RenderPass;
@@ -129,11 +130,18 @@ public final class CloudRenderer {
             drawnQuads = 0;
             return;
         }
+        // Never emit clouds into an Iris / Oculus shadow pass.
+        if (s.shaderSupport && ModCompat.isRenderingShadowPass()) {
+            drawnQuads = 0;
+            return;
+        }
         Minecraft mc = mc();
 
-        // Stand aside for OptiFine's own custom clouds unless told not to.
+        // Stand aside for OptiFine, or for shaderpack clouds when yieldToShaderClouds=true.
         boolean optiFineWins = s.respectOptiFine && OptiFineCompat.detected();
-        if (!optiFineWins && s.forceVanillaCloudsOff) {
+        boolean shaderWins = s.shaderSupport && s.yieldToShaderClouds && ModCompat.isShaderPackInUse();
+        boolean externalCloudsWin = optiFineWins || shaderWins;
+        if (!externalCloudsWin && s.forceVanillaCloudsOff) {
             if (mc.options.cloudStatus().get() != CloudStatus.OFF) {
                 savedCloudStatus = mc.options.cloudStatus().get();
                 mc.options.cloudStatus().set(CloudStatus.OFF);
@@ -143,9 +151,13 @@ public final class CloudRenderer {
             mc.options.cloudStatus().set(savedCloudStatus);
             forcedVanillaOff = false;
         }
-        if (optiFineWins) {
+        if (externalCloudsWin) {
             drawnQuads = 0;
             return;
+        }
+
+        if (s.distantHorizonsSupport) {
+            ModCompat.syncDistantHorizonsClouds(s.disableLodModClouds);
         }
 
         Vec3 cam = state.cameraRenderState == null ? Vec3.ZERO : state.cameraRenderState.pos;
@@ -175,13 +187,14 @@ public final class CloudRenderer {
         celestialDirection(level, solarDir);
         engine.updateSunDirection(solarDir[0], solarDir[1], solarDir[2]);
 
+        float effectiveDistance = ModCompat.effectiveCloudDistance(s, 2200f);
         float camXf = (float) cam.x;
         float camYf = (float) cam.y;
         float camZf = (float) cam.z;
         int camRX = engine.camRegionX(camXf);
         int camRZ = engine.camRegionZ(camZf);
         float regionSize = Math.max(1f, engine.regionWorldSize());
-        int radius = Math.max(1, (int) Math.ceil(s.cloudDistance / regionSize));
+        int radius = Math.max(1, (int) Math.ceil(effectiveDistance / regionSize));
         engine.gc(camRX, camRZ, radius);
         engine.ensure(camRX, camRZ, radius);
         engine.rebuildSome(4);
@@ -194,7 +207,7 @@ public final class CloudRenderer {
             hasClipFrustum = true;
         }
 
-        float fogEnd = Math.max(701f, s.cloudDistance);
+        float fogEnd = Math.max(701f, effectiveDistance);
         float fogStart = Math.min(700f, fogEnd * 0.45f);
         float fogEndSq = fogEnd * fogEnd;
         float fogStartSq = fogStart * fogStart;
@@ -327,13 +340,17 @@ public final class CloudRenderer {
         vbIndex = (vbIndex + 1) % coreVbRing.length;
         drawnQuads = coreQuads + edgeQuads;
 
-        // Pass 1: Opaque main cloud body.
+        // Pass 1: Opaque main cloud body (with vanilla fallback when shader mods block custom pipelines).
         if (coreQuads > 0) {
             var compiledCore = RenderSystem.getCompiledPipelineNullable(CloudOpaquePipeline.core(), pass.activeSubpass());
+            if (compiledCore == null && s.shaderSupport) {
+                compiledCore = RenderSystem.getCompiledPipelineNullable(
+                        CloudOpaquePipeline.vanillaFallback(oit), pass.activeSubpass());
+            }
             if (compiledCore != null) {
                 GpuBuffer oldCore = coreVbRing[slot];
                 GpuBuffer coreVb = RenderSystem.getDevice().createBuffer(
-                        () -> "Cloudscape core vertices", GpuBuffer.USAGE_VERTEX, coreBytes);
+                        () -> "PixlSky core vertices", GpuBuffer.USAGE_VERTEX, coreBytes);
                 coreVbRing[slot] = coreVb;
                 if (oldCore != null) {
                     oldCore.close();
@@ -352,10 +369,16 @@ public final class CloudRenderer {
                     CloudOpaquePipeline.edgeDepthPrepass(), pass.activeSubpass());
             var compiledEdgeColor = RenderSystem.getCompiledPipelineNullable(
                     CloudOpaquePipeline.edgeTranslucent(), pass.activeSubpass());
-            if (compiledEdgeDepth != null && compiledEdgeColor != null) {
+            boolean usingFallback = false;
+            if ((compiledEdgeDepth == null || compiledEdgeColor == null) && s.shaderSupport) {
+                compiledEdgeColor = RenderSystem.getCompiledPipelineNullable(
+                        CloudOpaquePipeline.vanillaFallback(oit), pass.activeSubpass());
+                usingFallback = compiledEdgeColor != null;
+            }
+            if (usingFallback || (compiledEdgeDepth != null && compiledEdgeColor != null)) {
                 GpuBuffer oldEdge = edgeVbRing[slot];
                 GpuBuffer edgeVb = RenderSystem.getDevice().createBuffer(
-                        () -> "Cloudscape edge vertices", GpuBuffer.USAGE_VERTEX, edgeBytes);
+                        () -> "PixlSky edge vertices", GpuBuffer.USAGE_VERTEX, edgeBytes);
                 edgeVbRing[slot] = edgeVb;
                 if (oldEdge != null) {
                     oldEdge.close();
@@ -363,11 +386,13 @@ public final class CloudRenderer {
                 int edgeIndices = edgeQuads * 6;
                 var edgeSlice = edgeVb.slice();
 
-                pass.setPipeline(compiledEdgeDepth);
-                pass.setUniform("DynamicTransforms", transform);
-                pass.setIndexBuffer(indexBuffer, seq.type());
-                pass.setVertexBuffer(0, edgeSlice);
-                pass.drawIndexed(edgeIndices, 1, 0, 0, 0);
+                if (!usingFallback) {
+                    pass.setPipeline(compiledEdgeDepth);
+                    pass.setUniform("DynamicTransforms", transform);
+                    pass.setIndexBuffer(indexBuffer, seq.type());
+                    pass.setVertexBuffer(0, edgeSlice);
+                    pass.drawIndexed(edgeIndices, 1, 0, 0, 0);
+                }
 
                 pass.setPipeline(compiledEdgeColor);
                 pass.setUniform("DynamicTransforms", transform);
@@ -754,6 +779,9 @@ public final class CloudRenderer {
     }
 
     private static Matrix4fc resolveProjectionMatrix(LevelRenderState state) {
+        if (state != null && state.cameraRenderState != null && state.cameraRenderState.projectionMatrix != null) {
+            return state.cameraRenderState.projectionMatrix;
+        }
         ensureReflectionInit(state);
         if (renderSystemProjectionMethod != null) {
             try {

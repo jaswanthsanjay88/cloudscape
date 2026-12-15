@@ -1,6 +1,7 @@
 package com.cloudscape.fabric;
 
 import com.cloudscape.common.CloudSettings;
+import com.cloudscape.common.ModCompat;
 import com.cloudscape.render.BufferMesh;
 import com.cloudscape.render.CloudRenderer;
 import com.cloudscape.render.OptiFineCompat;
@@ -25,6 +26,15 @@ public class CloudscapeFabricClient implements ClientModInitializer {
     public void onInitializeClient() {
         if (OptiFineCompat.detected() && SETTINGS.respectOptiFine) {
             LOGGER.info("[PixlSky] OptiFine detected - standing aside so its own custom clouds render. Set respectOptiFine=false in config/pixlsky.json to override.");
+        }
+        if (ModCompat.isShaderModLoaded() && SETTINGS.shaderSupport) {
+            LOGGER.info("[PixlSky] Iris / Oculus detected - shader compatibility enabled.");
+        }
+        if (ModCompat.isDistantHorizonsLoaded() && SETTINGS.distantHorizonsSupport) {
+            LOGGER.info("[PixlSky] Distant Horizons detected - LOD horizon and cloud coordination enabled.");
+        }
+        if (ModCompat.isVoxyLoaded() && SETTINGS.voxySupport) {
+            LOGGER.info("[PixlSky] Voxy detected - LOD horizon compatibility enabled.");
         }
         // Vanilla clouds draw right after translucent geometry; mirror that position.
         WorldRenderEvents.AFTER_TRANSLUCENT.register(CloudscapeFabricClient::render);

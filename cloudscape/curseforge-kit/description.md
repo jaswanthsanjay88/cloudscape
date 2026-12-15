@@ -23,6 +23,11 @@ blend smoothly into the sky gradient from 700 to 2200 blocks.</li>
 moonlit night, and darkens naturally under rain and thunderstorms.</li>
 <li><b>Smooth wind drift</b> — Clouds drift across the sky without stretching
 or distorting voxel silhouettes.</li>
+<li><b>Iris / Oculus Shaders, Distant Horizons &amp; Voxy support</b> — Skips
+shader shadow passes, registers MC 26.4 pipelines with Iris (with vanilla
+fallback), preserves shaderpack fog uniforms, auto-suppresses Distant Horizons'
+built-in cloud layer, and expands cloud distance when Distant Horizons or Voxy
+is active.</li>
 <li><b>OptiFine-aware</b> — Automatically detects OptiFine and stands aside so
 the two never conflict; override in config anytime if you want PixlSky to
 render instead.</li>
@@ -65,6 +70,12 @@ Forge (1.21.1): <code>config/pixlsky-client.toml</code></p>
 <tr><td><code>nightBrightness</code></td><td><code>0.3</code></td><td>Nighttime brightness multiplier</td></tr>
 <tr><td><code>respectOptiFine</code></td><td><code>true</code></td><td>Yield automatically when OptiFine is present</td></tr>
 <tr><td><code>forceVanillaCloudsOff</code></td><td><code>true</code></td><td>Force vanilla Clouds OFF while active</td></tr>
+<tr><td><code>shaderSupport</code></td><td><code>true</code></td><td>Iris / Oculus shader compatibility (shadow guard, pipeline mapping, shader-safe fog)</td></tr>
+<tr><td><code>yieldToShaderClouds</code></td><td><code>false</code></td><td>Stand aside when an active shaderpack should draw its own clouds</td></tr>
+<tr><td><code>distantHorizonsSupport</code></td><td><code>true</code></td><td>Enable Distant Horizons LOD compatibility</td></tr>
+<tr><td><code>voxySupport</code></td><td><code>true</code></td><td>Enable Voxy LOD compatibility</td></tr>
+<tr><td><code>disableLodModClouds</code></td><td><code>true</code></td><td>Suppress Distant Horizons' built-in cloud layer while active</td></tr>
+<tr><td><code>lodCloudDistance</code></td><td><code>0.0</code></td><td>Cloud distance override with DH / Voxy (<code>0</code> = auto LOD horizon)</td></tr>
 </table>
 
 <h3>License</h3>

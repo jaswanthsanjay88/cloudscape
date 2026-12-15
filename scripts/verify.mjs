@@ -5,6 +5,7 @@ const javaFiles = [
   "cloudscape/common/com/cloudscape/common/CloudMesher.java",
   "cloudscape/common/com/cloudscape/common/CloudEngine.java",
   "cloudscape/common/com/cloudscape/common/CloudSettings.java",
+  "cloudscape/common/com/cloudscape/common/ModCompat.java",
   "cloudscape/mc-shared-26/com/cloudscape/render/CloudRenderer.java",
   "cloudscape/mc-shared-26/com/cloudscape/render/CloudOpaquePipeline.java",
   "cloudscape/mc-shared-26/com/cloudscape/render/BufferMesh.java",
@@ -53,6 +54,10 @@ for (const sym of ["edgeDepthPrepass", "edgeTranslucent", "BlendFunction.TRANSLU
 }
 for (const sym of ["precomputePaletteStops", "putLitVertex", "resolveRainLevel", "edgeDepthPrepass", "edgeTranslucent"]) {
   assert(rendererSrc.includes(sym), `Missing ${sym} in CloudRenderer.java`);
+}
+const compatSrc = fs.readFileSync("cloudscape/common/com/cloudscape/common/ModCompat.java", "utf8");
+for (const sym of ["isRenderingShadowPass", "assignIrisPipeline", "isDistantHorizonsLoaded", "isVoxyLoaded"]) {
+  assert(compatSrc.includes(sym), `Missing ${sym} in ModCompat.java`);
 }
 assert(!rendererSrc.includes("worldBrightnessJitter"), "Per-cube jitter must be removed from CloudRenderer.java");
 

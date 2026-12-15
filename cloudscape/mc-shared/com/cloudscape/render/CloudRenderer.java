@@ -2,6 +2,7 @@ package com.cloudscape.render;
 
 import com.cloudscape.common.CloudEngine;
 import com.cloudscape.common.CloudSettings;
+import com.cloudscape.common.ModCompat;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.minecraft.client.Camera;
@@ -59,11 +60,16 @@ public final class CloudRenderer {
             }
             return;
         }
+        if (s.shaderSupport && ModCompat.isRenderingShadowPass()) {
+            return;
+        }
         Minecraft mc = mc();
 
-        // Stand aside for OptiFine's own custom clouds unless told not to.
+        // Stand aside for OptiFine, or for shaderpack clouds when yieldToShaderClouds=true.
         boolean optiFineWins = s.respectOptiFine && OptiFineCompat.detected();
-        if (!optiFineWins && s.forceVanillaCloudsOff) {
+        boolean shaderWins = s.shaderSupport && s.yieldToShaderClouds && ModCompat.isShaderPackInUse();
+        boolean externalCloudsWin = optiFineWins || shaderWins;
+        if (!externalCloudsWin && s.forceVanillaCloudsOff) {
             if (mc.options.cloudStatus().get() != CloudStatus.OFF) {
                 savedCloudStatus = mc.options.cloudStatus().get();
                 mc.options.cloudStatus().set(CloudStatus.OFF);
@@ -72,6 +78,12 @@ public final class CloudRenderer {
         } else if (forcedVanillaOff) {
             mc.options.cloudStatus().set(savedCloudStatus);
             forcedVanillaOff = false;
+        }
+        if (externalCloudsWin) {
+            return;
+        }
+        if (s.distantHorizonsSupport) {
+            ModCompat.syncDistantHorizonsClouds(s.disableLodModClouds);
         }
 
         long now = System.nanoTime();
@@ -89,11 +101,12 @@ public final class CloudRenderer {
         float wind = dt * s.windSpeed;
         engine.update(wind * 0.83f, wind * 0.55f);
 
+        float effectiveDistance = ModCompat.effectiveCloudDistance(s, 1536f);
         float camXf = (float) camera.getPosition().x;
         float camZf = (float) camera.getPosition().z;
         int camRX = engine.camRegionX(camXf);
         int camRZ = engine.camRegionZ(camZf);
-        int radius = Math.max(1, s.regionRadius());
+        int radius = Math.max(1, (int) Math.ceil(effectiveDistance / Math.max(1, s.cellSizeXZ) / 8f));
         engine.gc(camRX, camRZ, radius);
         engine.ensure(camRX, camRZ, radius);
         engine.rebuildSome(2); // amortized remeshing: at most two regions per frame
@@ -113,8 +126,9 @@ public final class CloudRenderer {
         }));
 
         float[] tint = tint(level, s);
-        float fogEnd = s.cloudDistance;
-        float fogStart = s.cloudDistance * 0.55f;
+        float fogEnd = effectiveDistance;
+        float fogStart = effectiveDistance * 0.55f;
+        boolean shaderActive = s.shaderSupport && ModCompat.isShaderPackInUse();
 
         poseStack.pushPose();
         RenderSystem.enableBlend();
@@ -124,8 +138,10 @@ public final class CloudRenderer {
         RenderSystem.disableCull(); // formations are walk-through: show interiors
         RenderSystem.setShader(GameRenderer::getPositionColorShader);
         RenderSystem.setShaderColor(tint[0], tint[1], tint[2], s.alpha);
-        RenderSystem.setShaderFogStart(fogStart);
-        RenderSystem.setShaderFogEnd(fogEnd);
+        if (!shaderActive) {
+            RenderSystem.setShaderFogStart(fogStart);
+            RenderSystem.setShaderFogEnd(fogEnd);
+        }
         ShaderInstance shader = GameRenderer.getPositionColorShader();
         if (shader != null) {
             for (CloudEngine.Entry e : order) {
@@ -145,7 +161,9 @@ public final class CloudRenderer {
         RenderSystem.depthMask(true);
         poseStack.popPose();
 
-        restoreFog(mc, level, camera);
+        if (!shaderActive) {
+            restoreFog(mc, level, camera);
+        }
     }
 
     /** Client-visible world seed: real seed in singleplayer, stable fallback on servers. */

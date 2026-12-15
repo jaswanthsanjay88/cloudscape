@@ -30,10 +30,14 @@ client-side.
   night, and darkens naturally during rain and thunderstorms.
 - **Smooth wind drift** — Clouds travel across the sky (`windSpeed = 3.0`
   blocks/sec by default) without stretching voxel shapes.
-- **OptiFine-aware & client-only** — Automatically steps aside if OptiFine is
-  detected (configurable via `respectOptiFine`), hides vanilla clouds cleanly
-  while active, and works on any vanilla or modded server without a server
-  install.
+- **Shaders, Distant Horizons, Voxy & OptiFine support** — Zero-dependency
+  compatibility hooks for **Iris / Oculus** shaders (shadow-pass guard,
+  `RenderPipeline` mapping with `IrisProgram.CLOUDS` + vanilla fallback,
+  shader-safe fog handling, and optional `yieldToShaderClouds`), **Distant
+  Horizons** (auto-suppresses DH's built-in clouds via `DhApi` and extends the
+  cloud horizon), **Voxy** (extends cloud horizon and coordinates with Voxy's
+  LOD pass), and **OptiFine** (auto-yields unless overridden). Works on any
+  vanilla or modded server without a server install.
 
 ---
 
@@ -77,6 +81,12 @@ client-side.
 | `nightBrightness` | `0.3` | Nighttime brightness multiplier |
 | `respectOptiFine` | `true` | Yield automatically when OptiFine is present |
 | `forceVanillaCloudsOff` | `true` | Force vanilla Clouds OFF while PixlSky is active |
+| `shaderSupport` | `true` | Enable Iris / Oculus compatibility (shadow-pass guard, pipeline mapping, shader-safe fog) |
+| `yieldToShaderClouds` | `false` | Stand aside when a shaderpack is active so shaderpack clouds render instead |
+| `distantHorizonsSupport` | `true` | Enable Distant Horizons LOD compatibility |
+| `voxySupport` | `true` | Enable Voxy LOD compatibility |
+| `disableLodModClouds` | `true` | Suppress Distant Horizons' built-in cloud layer while PixlSky renders |
+| `lodCloudDistance` | `0.0` | Cloud distance override with DH/Voxy (`0` = auto-extend to `2200` on 26.x / `1536` on 1.21.1) |
 
 ---
 

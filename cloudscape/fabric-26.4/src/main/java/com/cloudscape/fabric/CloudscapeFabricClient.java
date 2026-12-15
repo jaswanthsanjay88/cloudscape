@@ -2,6 +2,7 @@ package com.cloudscape.fabric;
 
 import com.cloudscape.common.CloudSettings;
 import com.cloudscape.common.CloudMesher;
+import com.cloudscape.common.ModCompat;
 import com.cloudscape.render.BufferMesh;
 import com.cloudscape.render.CloudRenderer;
 import com.cloudscape.render.CloudOpaquePipeline;
@@ -35,8 +36,19 @@ public class CloudscapeFabricClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         CloudOpaquePipeline.get();
+        CloudOpaquePipeline.edgeDepthPrepass();
+        CloudOpaquePipeline.edgeTranslucent();
         if (OptiFineCompat.detected() && SETTINGS.respectOptiFine) {
             LOGGER.info("[PixlSky] OptiFine detected - standing aside so its own custom clouds render. Set respectOptiFine=false in config/pixlsky.json to override.");
+        }
+        if (ModCompat.isShaderModLoaded() && SETTINGS.shaderSupport) {
+            LOGGER.info("[PixlSky] Iris / Oculus detected - pipeline mapping and shadow-pass guard enabled.");
+        }
+        if (ModCompat.isDistantHorizonsLoaded() && SETTINGS.distantHorizonsSupport) {
+            LOGGER.info("[PixlSky] Distant Horizons detected - LOD horizon and cloud coordination enabled.");
+        }
+        if (ModCompat.isVoxyLoaded() && SETTINGS.voxySupport) {
+            LOGGER.info("[PixlSky] Voxy detected - LOD horizon compatibility enabled.");
         }
         LevelRenderEvents.AFTER_TRANSLUCENT_TERRAIN.register(CloudscapeFabricClient::render);
         LevelRenderEvents.AFTER_TRANSLUCENT_FEATURES.register(CloudscapeFabricClient::render);

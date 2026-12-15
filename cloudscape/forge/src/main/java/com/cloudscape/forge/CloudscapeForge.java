@@ -1,5 +1,6 @@
 package com.cloudscape.forge;
 
+import com.cloudscape.common.ModCompat;
 import com.cloudscape.render.OptiFineCompat;
 import net.minecraftforge.fml.ModLoadingContext;
 import net.minecraftforge.fml.common.Mod;
@@ -17,6 +18,15 @@ public class CloudscapeForge {
         ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, ForgeConfig.SPEC);
         if (OptiFineCompat.detected()) {
             LOGGER.info("[PixlSky] OptiFine detected - standing aside so its own custom clouds render. Set respectOptiFine=false in the client config to override.");
+        }
+        if (ModCompat.isShaderModLoaded()) {
+            LOGGER.info("[PixlSky] Iris / Oculus shader mod detected - shadow-pass guard and shader-safe rendering enabled.");
+        }
+        if (ModCompat.isDistantHorizonsLoaded()) {
+            LOGGER.info("[PixlSky] Distant Horizons detected - LOD horizon and cloud coordination enabled.");
+        }
+        if (ModCompat.isVoxyLoaded()) {
+            LOGGER.info("[PixlSky] Voxy detected - LOD horizon compatibility enabled.");
         }
     }
 }

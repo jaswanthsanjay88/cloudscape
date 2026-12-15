@@ -14,8 +14,10 @@ public final class ForgeConfig {
     public static final ForgeConfigSpec SPEC;
 
     private static final ForgeConfigSpec.BooleanValue ENABLED, RESPECT_OPTIFINE, FORCE_OFF;
+    private static final ForgeConfigSpec.BooleanValue SHADER_SUPPORT, YIELD_TO_SHADER_CLOUDS;
+    private static final ForgeConfigSpec.BooleanValue DH_SUPPORT, VOXY_SUPPORT, DISABLE_LOD_CLOUDS;
     private static final ForgeConfigSpec.IntValue BASE_Y, CELL_XZ, CELL_Y, LAYERS;
-    private static final ForgeConfigSpec.DoubleValue DENSITY, DISTANCE, WIND, ALPHA, RAIN_DARKEN, NIGHT_BRIGHT;
+    private static final ForgeConfigSpec.DoubleValue DENSITY, DISTANCE, WIND, ALPHA, RAIN_DARKEN, NIGHT_BRIGHT, LOD_DISTANCE;
 
     static {
         ForgeConfigSpec.Builder b = new ForgeConfigSpec.Builder();
@@ -33,6 +35,12 @@ public final class ForgeConfig {
         NIGHT_BRIGHT = b.comment("Brightness of the blue-ish night tint.").defineInRange("nightBrightness", 0.30, 0.05, 1.0);
         RESPECT_OPTIFINE = b.comment("If OptiFine is installed, let its own custom clouds win instead of ours.").define("respectOptiFine", true);
         FORCE_OFF = b.comment("Force the vanilla 'Clouds' video setting to OFF while our clouds render.").define("forceVanillaCloudsOff", true);
+        SHADER_SUPPORT = b.comment("Enable Iris / Oculus shader compatibility (shadow-pass guard, shader-safe fog).").define("shaderSupport", true);
+        YIELD_TO_SHADER_CLOUDS = b.comment("Stand aside when an Iris / Oculus shaderpack is active so shaderpack clouds render instead.").define("yieldToShaderClouds", false);
+        DH_SUPPORT = b.comment("Enable Distant Horizons LOD compatibility.").define("distantHorizonsSupport", true);
+        VOXY_SUPPORT = b.comment("Enable Voxy LOD compatibility.").define("voxySupport", true);
+        DISABLE_LOD_CLOUDS = b.comment("Suppress Distant Horizons' built-in cloud layer while PixlSky renders.").define("disableLodModClouds", true);
+        LOD_DISTANCE = b.comment("Cloud distance override when Distant Horizons or Voxy is active (0 = auto LOD horizon).").defineInRange("lodCloudDistance", 0.0, 0.0, 8192.0);
         b.pop();
         SPEC = b.build();
     }
@@ -52,6 +60,12 @@ public final class ForgeConfig {
         SETTINGS.nightBrightness = NIGHT_BRIGHT.get().floatValue();
         SETTINGS.respectOptiFine = RESPECT_OPTIFINE.get();
         SETTINGS.forceVanillaCloudsOff = FORCE_OFF.get();
+        SETTINGS.shaderSupport = SHADER_SUPPORT.get();
+        SETTINGS.yieldToShaderClouds = YIELD_TO_SHADER_CLOUDS.get();
+        SETTINGS.distantHorizonsSupport = DH_SUPPORT.get();
+        SETTINGS.voxySupport = VOXY_SUPPORT.get();
+        SETTINGS.disableLodModClouds = DISABLE_LOD_CLOUDS.get();
+        SETTINGS.lodCloudDistance = LOD_DISTANCE.get().floatValue();
     }
 
     @SubscribeEvent

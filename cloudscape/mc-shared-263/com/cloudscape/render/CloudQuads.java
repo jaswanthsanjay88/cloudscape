@@ -2,6 +2,7 @@ package com.cloudscape.render;
 
 import com.cloudscape.common.CloudEngine;
 import com.cloudscape.common.CloudSettings;
+import com.cloudscape.common.ModCompat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.minecraft.client.CloudStatus;
@@ -73,15 +74,20 @@ public final class CloudQuads {
             }
             return;
         }
+        if (s.shaderSupport && ModCompat.isRenderingShadowPass()) {
+            return;
+        }
         LevelRenderState state = ctx.levelState();
         if (state == null || state.cameraRenderState == null || !state.cameraRenderState.initialized) {
             return;
         }
         Minecraft mc = mc();
 
-        // Stand aside for OptiFine's own custom clouds unless told not to.
+        // Stand aside for OptiFine, or for shaderpack clouds when yieldToShaderClouds=true.
         boolean optiFineWins = s.respectOptiFine && OptiFineCompat.detected();
-        if (!optiFineWins && s.forceVanillaCloudsOff) {
+        boolean shaderWins = s.shaderSupport && s.yieldToShaderClouds && ModCompat.isShaderPackInUse();
+        boolean externalCloudsWin = optiFineWins || shaderWins;
+        if (!externalCloudsWin && s.forceVanillaCloudsOff) {
             if (mc.options.cloudStatus().get() != CloudStatus.OFF) {
                 savedCloudStatus = mc.options.cloudStatus().get();
                 mc.options.cloudStatus().set(CloudStatus.OFF);
@@ -90,6 +96,12 @@ public final class CloudQuads {
         } else if (forcedVanillaOff) {
             mc.options.cloudStatus().set(savedCloudStatus);
             forcedVanillaOff = false;
+        }
+        if (externalCloudsWin) {
+            return;
+        }
+        if (s.distantHorizonsSupport) {
+            ModCompat.syncDistantHorizonsClouds(s.disableLodModClouds);
         }
 
         Vec3 cam = state.cameraRenderState.pos;
@@ -112,12 +124,13 @@ public final class CloudQuads {
         float wind = dt * s.windSpeed;
         engine.update(wind * 0.83f, wind * 0.55f);
 
+        final float effectiveDistance = ModCompat.effectiveCloudDistance(s, 1536f);
         final float camXf = (float) cam.x;
         final float camZf = (float) cam.z;
         final float camYf = (float) cam.y;
         int camRX = engine.camRegionX(camXf);
         int camRZ = engine.camRegionZ(camZf);
-        int radius = Math.max(1, s.regionRadius());
+        int radius = Math.max(1, (int) Math.ceil(effectiveDistance / Math.max(1, s.cellSizeXZ) / 8f));
         engine.gc(camRX, camRZ, radius);
         engine.ensure(camRX, camRZ, radius);
         engine.rebuildSome(2); // amortized remeshing: at most two regions per frame
@@ -145,8 +158,8 @@ public final class CloudQuads {
         final CloudEngine eng = engine;
 
         // Per-quad distance fade replaces shader fog; same curve as 26.4.
-        final float fogEnd = s.cloudDistance;
-        final float fogStart = s.cloudDistance * 0.55f;
+        final float fogEnd = effectiveDistance;
+        final float fogStart = effectiveDistance * 0.55f;
         final float fadeBand = Math.max(1f, fogEnd - fogStart);
 
         ctx.submitNodeCollector().submitCustomGeometry(
