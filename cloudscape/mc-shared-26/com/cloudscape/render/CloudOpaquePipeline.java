@@ -44,7 +44,7 @@ public final class CloudOpaquePipeline {
                         .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
                         .withCull(false)
                         .build());
-        ModCompat.assignIrisPipeline(pipeline, true);
+        ModCompat.assignIrisPipeline(pipeline, false);
         return pipeline;
     }
 
@@ -82,7 +82,7 @@ public final class CloudOpaquePipeline {
                         .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false))
                         .withCull(false)
                         .build());
-        ModCompat.assignIrisPipeline(pipeline, true);
+        ModCompat.assignIrisPipeline(pipeline, false);
         return pipeline;
     }
 

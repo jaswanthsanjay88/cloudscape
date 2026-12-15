@@ -115,29 +115,24 @@ public final class CloudRenderer {
     }
 
     /**
-     * @param pass  the level render pass we are called from (after translucent terrain)
-     * @param oit   the pass's OIT stage
-     * @param state level render state (camera, sky, weather)
-     * @param level the client world (time, dimension)
+     * Evaluates whether clouds should draw this frame while keeping vanilla / DH
+     * cloud toggles synchronized. Useful before opening a standalone RenderPass.
      */
-    public void render(RenderPass pass, OitStage oit, LevelRenderState state, ClientLevel level) {
+    public boolean shouldDrawFrame(ClientLevel level) {
         CloudSettings s = settings.get();
-        if (!s.enabled || level == null || state == null || pass == null) {
+        if (!s.enabled || level == null) {
             if (forcedVanillaOff) {
                 mc().options.cloudStatus().set(savedCloudStatus);
                 forcedVanillaOff = false;
             }
             drawnQuads = 0;
-            return;
+            return false;
         }
-        // Never emit clouds into an Iris / Oculus shadow pass.
         if (s.shaderSupport && ModCompat.isRenderingShadowPass()) {
             drawnQuads = 0;
-            return;
+            return false;
         }
         Minecraft mc = mc();
-
-        // Stand aside for OptiFine, or for shaderpack clouds when yieldToShaderClouds=true.
         boolean optiFineWins = s.respectOptiFine && OptiFineCompat.detected();
         boolean shaderWins = s.shaderSupport && s.yieldToShaderClouds && ModCompat.isShaderPackInUse();
         boolean externalCloudsWin = optiFineWins || shaderWins;
@@ -153,12 +148,29 @@ public final class CloudRenderer {
         }
         if (externalCloudsWin) {
             drawnQuads = 0;
-            return;
+            return false;
         }
-
         if (s.distantHorizonsSupport) {
             ModCompat.syncDistantHorizonsClouds(s.disableLodModClouds);
         }
+        return true;
+    }
+
+    /**
+     * @param pass  the level render pass we are called from (after translucent terrain)
+     * @param oit   the pass's OIT stage
+     * @param state level render state (camera, sky, weather)
+     * @param level the client world (time, dimension)
+     */
+    public void render(RenderPass pass, OitStage oit, LevelRenderState state, ClientLevel level) {
+        if (pass == null || state == null || !shouldDrawFrame(level)) {
+            if (pass == null || state == null) {
+                drawnQuads = 0;
+            }
+            return;
+        }
+        CloudSettings s = settings.get();
+        Minecraft mc = mc();
 
         Vec3 cam = state.cameraRenderState == null ? Vec3.ZERO : state.cameraRenderState.pos;
         if (cam == null) {
