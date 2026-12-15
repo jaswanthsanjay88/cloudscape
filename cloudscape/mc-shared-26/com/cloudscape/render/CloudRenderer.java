@@ -419,10 +419,15 @@ public final class CloudRenderer {
                                     float userAlpha, int lightBucket,
                                     float camXf, float camZf) {
         int quads = mesh.quadCount();
+        if (quads <= 0) {
+            mesh.storeGpuBake(null, 0, null, 0,
+                    useShaderClouds, lightBucket, needsFog, camXf, camYf, camZf, (float) Math.sqrt(fogEndSq));
+            return;
+        }
         int vertexBytes = useShaderClouds ? SHADER_VERTEX_BYTES : VANILLA_VERTEX_BYTES;
         int maxBytes = quads * VERTS_PER_QUAD * vertexBytes;
         ByteBuffer coreBytes = acquireCoreStagingBuffer(maxBytes);
-        ByteBuffer edgeBytes = acquireEdgeStagingBuffer(Math.max(4096, maxBytes / 2));
+        ByteBuffer edgeBytes = acquireEdgeStagingBuffer(maxBytes);
         coreBytes.clear();
         edgeBytes.clear();
 
