@@ -22,7 +22,7 @@ public abstract class IrisPackOptionsMixin {
             at = @At("HEAD"),
             require = 0
     )
-    private void pixlsky$capturePackRoot(
+    private static void pixlsky$capturePackRoot(
             Path root,
             Map<String, String> overrides,
             @Coerce Object envDefines,
@@ -36,7 +36,7 @@ public abstract class IrisPackOptionsMixin {
             at = @At("RETURN"),
             require = 0
     )
-    private void pixlsky$releasePackRoot(CallbackInfo ci) {
+    private static void pixlsky$releasePackRoot(CallbackInfo ci) {
         ShaderPackCloudBlocker.popPackRoot();
     }
 
@@ -49,7 +49,7 @@ public abstract class IrisPackOptionsMixin {
             ),
             require = 0
     )
-    private Object pixlsky$overridePackCloudOptions(
+    private static Object pixlsky$overridePackCloudOptions(
             @Coerce Object includes,
             Map<String, String> overrides,
             Properties realtimeProperties,
