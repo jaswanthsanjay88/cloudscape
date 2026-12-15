@@ -70,8 +70,8 @@ public final class CloudRenderer {
 
     /** Controlled Noon palette (capped under 1.0 to avoid overexposure/bloom clipping). */
     private static final float SUNLIT_R = 0.945f, SUNLIT_G = 0.953f, SUNLIT_B = 0.969f;
-    private static final float MID_R = 208f / 255f, MID_G = 224f / 255f, MID_B = 242f / 255f;
-    private static final float SHADOW_R = 148f / 255f, SHADOW_G = 180f / 255f, SHADOW_B = 216f / 255f;
+    private static final float MID_R = 210f / 255f, MID_G = 226f / 255f, MID_B = 244f / 255f;
+    private static final float SHADOW_R = 166f / 255f, SHADOW_G = 194f / 255f, SHADOW_B = 228f / 255f;
 
     /** Conservative view-space frustum tangents used if projection matrix reflection is unavailable. */
     private static final float FALLBACK_HALF_TAN_Y = 1.25f;
@@ -90,6 +90,7 @@ public final class CloudRenderer {
 
     /** Reusable per-frame scratch buffers to avoid render-thread allocations. */
     private final List<CloudEngine.Entry> visibleOrder = new ArrayList<>(256);
+    private final List<GpuBufferSlice> visibleTransforms = new ArrayList<>(256);
     private final float[] stopShadow = new float[3];
     private final float[] stopMid = new float[3];
     private final float[] stopSunlit = new float[3];
@@ -98,7 +99,6 @@ public final class CloudRenderer {
     private final float[] skyRgb = new float[3];
     private final float[] solarDir = new float[3];
     private final Matrix4f clipMatrix = new Matrix4f();
-    private final Matrix4f tileModelView = new Matrix4f();
 
     /** One-time cached reflective probes for optional MC 26.4 fog/projection/weather methods. */
     private static volatile boolean reflectionInit;
@@ -257,7 +257,7 @@ public final class CloudRenderer {
                 continue;
             }
 
-            if (!isTileVisible(minX, minCloudY, minZ, maxX, maxCloudY, maxZ,
+            if (!isTileVisible(minX - 8f, minCloudY - 8f, minZ - 8f, maxX + 8f, maxCloudY + 8f, maxZ + 8f,
                     modelView, hasClipFrustum ? clipMatrix : null)) {
                 continue;
             }
@@ -349,19 +349,23 @@ public final class CloudRenderer {
         GpuBuffer indexBuffer = seq.getBuffer();
         var indexType = seq.type();
 
+        // Write one immutable-snapshot transform slice per visible tile and reuse across passes 1-3.
+        visibleTransforms.clear();
+        for (int i = 0, len = visibleOrder.size(); i < len; i++) {
+            visibleTransforms.add(writeTileTransform(modelView, visibleOrder.get(i), camXf, camYf, camZf));
+        }
+
         // Pass 1: Opaque core cloud body (near-to-far for Early-Z).
         if (compiledCore != null) {
             pass.setPipeline(compiledCore);
             pass.setIndexBuffer(indexBuffer, indexType);
             for (int i = 0, len = visibleOrder.size(); i < len; i++) {
-                CloudEngine.Entry e = visibleOrder.get(i);
-                BufferMesh mesh = (BufferMesh) e.mesh;
+                BufferMesh mesh = (BufferMesh) visibleOrder.get(i).mesh;
                 int cq = mesh.coreQuads();
                 if (cq <= 0 || mesh.coreVb() == null) {
                     continue;
                 }
-                GpuBufferSlice transform = writeTileTransform(modelView, e, camXf, camYf, camZf);
-                pass.setUniform("DynamicTransforms", transform);
+                pass.setUniform("DynamicTransforms", visibleTransforms.get(i));
                 pass.setVertexBuffer(0, mesh.coreVb().slice());
                 pass.drawIndexed(cq * 6, 1, 0, 0, 0);
             }
@@ -372,14 +376,12 @@ public final class CloudRenderer {
             pass.setPipeline(compiledEdgeDepth);
             pass.setIndexBuffer(indexBuffer, indexType);
             for (int i = 0, len = visibleOrder.size(); i < len; i++) {
-                CloudEngine.Entry e = visibleOrder.get(i);
-                BufferMesh mesh = (BufferMesh) e.mesh;
+                BufferMesh mesh = (BufferMesh) visibleOrder.get(i).mesh;
                 int eq = mesh.edgeQuads();
                 if (eq <= 0 || mesh.edgeVb() == null) {
                     continue;
                 }
-                GpuBufferSlice transform = writeTileTransform(modelView, e, camXf, camYf, camZf);
-                pass.setUniform("DynamicTransforms", transform);
+                pass.setUniform("DynamicTransforms", visibleTransforms.get(i));
                 pass.setVertexBuffer(0, mesh.edgeVb().slice());
                 pass.drawIndexed(eq * 6, 1, 0, 0, 0);
             }
@@ -390,14 +392,12 @@ public final class CloudRenderer {
             pass.setPipeline(compiledEdgeColor);
             pass.setIndexBuffer(indexBuffer, indexType);
             for (int i = visibleOrder.size() - 1; i >= 0; i--) {
-                CloudEngine.Entry e = visibleOrder.get(i);
-                BufferMesh mesh = (BufferMesh) e.mesh;
+                BufferMesh mesh = (BufferMesh) visibleOrder.get(i).mesh;
                 int eq = mesh.edgeQuads();
                 if (eq <= 0 || mesh.edgeVb() == null) {
                     continue;
                 }
-                GpuBufferSlice transform = writeTileTransform(modelView, e, camXf, camYf, camZf);
-                pass.setUniform("DynamicTransforms", transform);
+                pass.setUniform("DynamicTransforms", visibleTransforms.get(i));
                 pass.setVertexBuffer(0, mesh.edgeVb().slice());
                 pass.drawIndexed(eq * 6, 1, 0, 0, 0);
             }
@@ -408,8 +408,10 @@ public final class CloudRenderer {
                                              float camXf, float camYf, float camZf) {
         float offX = engine.regionWorldX(e.rx) - camXf;
         float offZ = engine.regionWorldZ(e.rz) - camZf;
-        tileModelView.set(modelView).translate(offX, -camYf, offZ);
-        return RenderSystem.getDynamicUniforms().writeTransform(tileModelView);
+        // Allocate a distinct Matrix4f per tile: DynamicGpuData.Transform stores the Matrix4fc
+        // reference without copying and deduplicates consecutive calls via lastData.equals(data).
+        Matrix4f tileMatrix = new Matrix4f(modelView).translate(offX, -camYf, offZ);
+        return RenderSystem.getDynamicUniforms().writeTransform(tileMatrix);
     }
 
     private void bakeTileGpuBuffers(BufferMesh mesh, boolean useShaderClouds,
@@ -543,7 +545,7 @@ public final class CloudRenderer {
                 dirBias[f] = (0.94f + 0.06f * clamp01(dot)) * shaderDamp;
             } else if (f == CloudMesher.FACE_BOTTOM) {
                 // Darken undersides noticeably; in shader mode leave headroom for the pack's own normal shading.
-                dirBias[f] = (shaderMode ? 0.84f : 0.74f) * shaderDamp;
+                dirBias[f] = (shaderMode ? 0.86f : 0.78f) * shaderDamp;
             } else {
                 // Sun-facing vertical sides brighten toward the light; opposite sides shade darker.
                 float sideLit = 0.84f + 0.15f * dot * rainAtten;

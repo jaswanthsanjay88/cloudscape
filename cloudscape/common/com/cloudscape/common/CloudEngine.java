@@ -298,6 +298,11 @@ public final class CloudEngine {
     }
 
     public static int desiredLod(int chebDist, int currentLod, int cloudQuality) {
+        // First build uses fast 4-block/8-block LOD so surrounding tiles appear immediately,
+        // then chebDist <= 1 upgrades seamlessly in the background to 2-block high detail.
+        if (currentLod < 0) {
+            return chebDist <= 5 ? 1 : 2;
+        }
         if (cloudQuality >= 2) {
             if (currentLod == 0) {
                 return chebDist <= 2 ? 0 : (chebDist <= 5 ? 1 : 2);

@@ -30,6 +30,13 @@ public final class CloudOpaquePipeline {
     private static final ColorTargetState DEPTH_ONLY_COLOR =
             new ColorTargetState(Optional.empty(), ColorTargetState.WRITE_NONE);
 
+    private static volatile RenderPipeline corePipeline;
+    private static volatile RenderPipeline edgeDepthPipeline;
+    private static volatile RenderPipeline edgeColorPipeline;
+    private static volatile RenderPipeline shaderCorePipeline;
+    private static volatile RenderPipeline shaderEdgeDepthPipeline;
+    private static volatile RenderPipeline shaderEdgeColorPipeline;
+
     private CloudOpaquePipeline() {
     }
 
@@ -45,6 +52,10 @@ public final class CloudOpaquePipeline {
 
     /** Main cloud body (no-shader path): opaque color write + reverse-Z depth test & write. */
     public static RenderPipeline core() {
+        RenderPipeline cached = corePipeline;
+        if (cached != null) {
+            return cached;
+        }
         RenderPipeline pipeline = RenderPipelines.dynamicPipeline(Key.CLOUDS_CORE, "pixlsky_opaque_clouds", ignored ->
                 RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
                         .withLocation(Identifier.fromNamespaceAndPath("pixlsky", "opaque_clouds"))
@@ -59,11 +70,16 @@ public final class CloudOpaquePipeline {
                         .withCull(false)
                         .build());
         ModCompat.assignIrisPipeline(pipeline, false);
+        corePipeline = pipeline;
         return pipeline;
     }
 
     /** Depth-only pre-pass for outer edge puffs (no-shader path) so hidden inner faces never bleed through. */
     public static RenderPipeline edgeDepthPrepass() {
+        RenderPipeline cached = edgeDepthPipeline;
+        if (cached != null) {
+            return cached;
+        }
         RenderPipeline pipeline = RenderPipelines.dynamicPipeline(Key.CLOUDS_EDGE_DEPTH, "pixlsky_edge_depth_prepass", ignored ->
                 RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
                         .withLocation(Identifier.fromNamespaceAndPath("pixlsky", "edge_depth_prepass"))
@@ -78,11 +94,16 @@ public final class CloudOpaquePipeline {
                         .withCull(false)
                         .build());
         ModCompat.assignIrisPipeline(pipeline, false);
+        edgeDepthPipeline = pipeline;
         return pipeline;
     }
 
     /** Translucent outer edge pass (no-shader path) tested against the depth pre-pass. */
     public static RenderPipeline edgeTranslucent() {
+        RenderPipeline cached = edgeColorPipeline;
+        if (cached != null) {
+            return cached;
+        }
         RenderPipeline pipeline = RenderPipelines.dynamicPipeline(Key.CLOUDS_EDGE_COLOR, "pixlsky_edge_translucent", ignored ->
                 RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
                         .withLocation(Identifier.fromNamespaceAndPath("pixlsky", "edge_translucent"))
@@ -97,11 +118,16 @@ public final class CloudOpaquePipeline {
                         .withCull(false)
                         .build());
         ModCompat.assignIrisPipeline(pipeline, false);
+        edgeColorPipeline = pipeline;
         return pipeline;
     }
 
     /** Shader-pack cloud body routed through Iris's gbuffers_clouds program with per-vertex normals. */
     public static RenderPipeline shaderCore() {
+        RenderPipeline cached = shaderCorePipeline;
+        if (cached != null) {
+            return cached;
+        }
         if (!(ModCompat.getIrisCloudsVertexFormat() instanceof VertexFormat cloudsFmt)) {
             return core();
         }
@@ -119,11 +145,16 @@ public final class CloudOpaquePipeline {
                         .withCull(false)
                         .build());
         ModCompat.assignIrisPipeline(pipeline, true);
+        shaderCorePipeline = pipeline;
         return pipeline;
     }
 
     /** Depth-only pre-pass for shader-pack outer edge puffs with Iris's cloud vertex format. */
     public static RenderPipeline shaderEdgeDepthPrepass() {
+        RenderPipeline cached = shaderEdgeDepthPipeline;
+        if (cached != null) {
+            return cached;
+        }
         if (!(ModCompat.getIrisCloudsVertexFormat() instanceof VertexFormat cloudsFmt)) {
             return edgeDepthPrepass();
         }
@@ -141,11 +172,16 @@ public final class CloudOpaquePipeline {
                         .withCull(false)
                         .build());
         ModCompat.assignIrisPipeline(pipeline, true);
+        shaderEdgeDepthPipeline = pipeline;
         return pipeline;
     }
 
     /** Translucent outer edge pass routed through Iris's gbuffers_clouds program with per-vertex normals. */
     public static RenderPipeline shaderEdgeTranslucent() {
+        RenderPipeline cached = shaderEdgeColorPipeline;
+        if (cached != null) {
+            return cached;
+        }
         if (!(ModCompat.getIrisCloudsVertexFormat() instanceof VertexFormat cloudsFmt)) {
             return edgeTranslucent();
         }
@@ -163,6 +199,7 @@ public final class CloudOpaquePipeline {
                         .withCull(false)
                         .build());
         ModCompat.assignIrisPipeline(pipeline, true);
+        shaderEdgeColorPipeline = pipeline;
         return pipeline;
     }
 
