@@ -48,6 +48,11 @@ public class CloudscapeFabricClient implements ClientModInitializer {
         CloudOpaquePipeline.get();
         CloudOpaquePipeline.edgeDepthPrepass();
         CloudOpaquePipeline.edgeTranslucent();
+        if (ModCompat.isShaderModLoaded() && CloudOpaquePipeline.hasShaderCloudsFormat()) {
+            CloudOpaquePipeline.shaderCore();
+            CloudOpaquePipeline.shaderEdgeDepthPrepass();
+            CloudOpaquePipeline.shaderEdgeTranslucent();
+        }
         if (OptiFineCompat.detected() && SETTINGS.respectOptiFine) {
             LOGGER.info("[PixlSky] OptiFine detected - standing aside so its own custom clouds render. Set respectOptiFine=false in config/pixlsky.json to override.");
         }

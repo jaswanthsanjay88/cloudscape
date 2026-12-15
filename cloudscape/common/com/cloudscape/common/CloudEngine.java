@@ -157,13 +157,15 @@ public final class CloudEngine {
                 || settings.cellSizeXZ != source.cellSizeXZ
                 || settings.cellSizeY != source.cellSizeY
                 || settings.layers != source.layers
-                || settings.density != source.density;
+                || settings.density != source.density
+                || settings.cloudQuality != source.cloudQuality;
         settings.enabled = source.enabled;
         settings.baseY = source.baseY;
         settings.cellSizeXZ = source.cellSizeXZ;
         settings.cellSizeY = source.cellSizeY;
         settings.layers = source.layers;
         settings.density = source.density;
+        settings.cloudQuality = source.cloudQuality;
         settings.cloudDistance = source.cloudDistance;
         settings.windSpeed = source.windSpeed;
         settings.alpha = source.alpha;
@@ -275,7 +277,7 @@ public final class CloudEngine {
                 }
                 if (volumetric) {
                     int cheb = Math.max(Math.abs(dx), Math.abs(dz));
-                    int desired = desiredLod(cheb, entry.builtLod);
+                    int desired = desiredLod(cheb, entry.builtLod, settings.cloudQuality);
                     if (entry.targetLod != desired) {
                         entry.targetLod = desired;
                         if (entry.builtLod != desired) {
@@ -292,6 +294,18 @@ public final class CloudEngine {
      * 8-block cells (step 2) beyond 600 blocks with 1-tile hysteresis for 130+ FPS.
      */
     public static int desiredLod(int chebDist, int currentLod) {
+        return desiredLod(chebDist, currentLod, 1);
+    }
+
+    public static int desiredLod(int chebDist, int currentLod, int cloudQuality) {
+        if (cloudQuality >= 2) {
+            if (currentLod == 0) {
+                return chebDist <= 2 ? 0 : (chebDist <= 5 ? 1 : 2);
+            }
+            if (chebDist <= 1) {
+                return 0;
+            }
+        }
         if (currentLod == 1) {
             return chebDist <= 5 ? 1 : 2;
         }
@@ -415,6 +429,7 @@ public final class CloudEngine {
         copy.cellSizeY = settings.cellSizeY;
         copy.layers = settings.layers;
         copy.density = settings.density;
+        copy.cloudQuality = settings.cloudQuality;
         return copy;
     }
 
@@ -443,7 +458,7 @@ public final class CloudEngine {
         public final int rx, rz;
         public final Mesh mesh;
         int builtOffX = Integer.MIN_VALUE, builtOffZ = Integer.MIN_VALUE;
-        int builtLod;
+        int builtLod = -1;
         int targetLod = 1;
         float builtSunX, builtSunY = 1f, builtSunZ;
         boolean dirty = true;

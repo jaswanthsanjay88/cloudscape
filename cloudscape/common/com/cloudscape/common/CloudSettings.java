@@ -34,6 +34,10 @@ public class CloudSettings {
     public boolean shaderSupport = true;
     /** When true, stand aside if an Iris / Oculus shaderpack is active so shaderpack clouds win. */
     public boolean yieldToShaderClouds = false;
+    /** Automatically stand aside when the active shader pack disables geometry clouds (e.g. renders volumetric clouds). */
+    public boolean yieldToVolumetricShaderClouds = true;
+    /** Edge detail quality: 0 = Classic voxels, 1 = Smooth feathered edges, 2 = High (finer near silhouettes + feathered edges). */
+    public int cloudQuality = 2;
     /** Enable Distant Horizons LOD compatibility. */
     public boolean distantHorizonsSupport = true;
     /** Enable Voxy LOD compatibility. */

@@ -83,9 +83,12 @@ public final class CloudQuads {
         }
         Minecraft mc = mc();
 
-        // Stand aside for OptiFine, or for shaderpack clouds when yieldToShaderClouds=true.
+        // Stand aside for OptiFine, or for shaderpack clouds when yielding to shader / volumetric clouds.
         boolean optiFineWins = s.respectOptiFine && OptiFineCompat.detected();
-        boolean shaderWins = s.shaderSupport && s.yieldToShaderClouds && ModCompat.isShaderPackInUse();
+        boolean shaderPackInUse = s.shaderSupport && ModCompat.isShaderPackInUse();
+        boolean shaderVolumetricWins = shaderPackInUse && s.yieldToVolumetricShaderClouds
+                && ModCompat.isShaderPackDisablingClouds();
+        boolean shaderWins = shaderPackInUse && (s.yieldToShaderClouds || shaderVolumetricWins);
         boolean externalCloudsWin = optiFineWins || shaderWins;
         if (!externalCloudsWin && s.forceVanillaCloudsOff) {
             if (mc.options.cloudStatus().get() != CloudStatus.OFF) {

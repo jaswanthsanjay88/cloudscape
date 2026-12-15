@@ -25,9 +25,10 @@ public final class CloudMesher {
     public static final int FACE_NORTH = 5;
     public static final int FACE_COUNT = 6;
 
-    /** All cloud faces in cloud_reference.py render solid at 100% opacity. */
+    /** Dense core is 100% opaque; soft feathered edge puffs blend around 38%-70% opacity. */
     public static final float CORE_OPACITY = 1.00f;
-    public static final float EDGE_OPACITY = 0.70f;
+    public static final float EDGE_OPACITY = 0.68f;
+    private static final float EDGE_MIN_OPACITY = 0.36f;
 
     /** Exact grid & sun constants from cloud_reference.py. */
     private static final float CELL_SIZE = 4f;
@@ -47,7 +48,7 @@ public final class CloudMesher {
     /** Tiny tangent overlap on merged quads to prevent sub-pixel T-junction cracks. */
     private static final float EDGE_EPS = 0.002f;
     /** Tight light tolerance when greedily merging adjacent coplanar faces. */
-    private static final float MERGE_LIGHT_TOL = 0.008f;
+    private static final float MERGE_LIGHT_TOL = 0.014f;
 
     private final Noise2D noise = new Noise2D(DEFAULT_SEED);
     private int volumeSeed = DEFAULT_SEED;
@@ -65,15 +66,19 @@ public final class CloudMesher {
     private int[] colElls = new int[128];
     private int colEllCount;
 
-    /** Per-point owning cluster height produced by {@link #evaluateColumnPoint}. */
+    /** Per-point owning cluster height & density margin produced by {@link #evaluateColumnPoint}. */
     private float lastClusterH = 140f;
+    private float lastMargin = 0f;
 
-    /** Reusable thread-local buffers for volumetric occupancy, cluster H, lighting, and slice AO. */
+    /** Reusable thread-local buffers for volumetric occupancy, edge opacity, cluster H, lighting, and slice AO. */
     private byte[] occBuf = new byte[0];
+    private float[] opacityBuf = new float[0];
     private float[] clusterHBuf = new float[0];
     private float[] rawLightBuf = new float[0];
     private byte[] sliceMaskBuf = new byte[0];
     private float[] sliceLightBuf = new float[0];
+    private float[] sliceOpacityBuf = new float[0];
+    private float[] sliceCornerLightBuf = new float[0];
 
     public void setSeed(long seed) {
         noise.setSeed(seed);
@@ -172,25 +177,29 @@ public final class CloudMesher {
     }
 
     /**
-     * Builds one 3D volumetric cloud tile at the given LOD step (1 = 4-block, 2 = 8-block)
-     * matching cloud_reference.py shape and lighting across seamless region borders.
+     * Builds one 3D volumetric cloud tile at the given LOD step (0 = 2-block high detail,
+     * 1 = 4-block standard, 2 = 8-block far LOD) matching cloud_reference.py shape and lighting
+     * across seamless region borders, with optional feathered silhouette shells and smooth vertex lighting.
      */
     public float[] buildVolumeRegion(int rx, int rz, int offX, int offZ, CloudSettings s,
                                      int lodStep, float sunX, float sunY, float sunZ) {
-        int step = lodStep <= 1 ? 1 : 2;
-        int baseXZ = Math.max(1, s.cellSizeXZ);
-        int baseYStep = Math.max(1, s.cellSizeY);
-        int n = Math.max(1, VOLUME_REGION_CELLS / step);
-        // 2-cell halo guarantees all 8 diagonal AO samples (±8 blocks) and border face culling stay inside occBuf.
-        int pad = 2;
+        int quality = s == null ? 2 : Math.max(0, Math.min(2, s.cloudQuality));
+        float stepScale = lodStep <= 0 ? 0.5f : (lodStep == 1 ? 1.0f : 2.0f);
+        int baseXZ = Math.max(1, s != null ? s.cellSizeXZ : 4);
+        int baseYStep = Math.max(1, s != null ? s.cellSizeY : 4);
+        int n = Math.max(1, Math.round(VOLUME_REGION_CELLS / stepScale));
+        float cs = baseXZ * stepScale;
+        float cy = baseYStep * stepScale;
+        int aoStepCells = Math.max(1, Math.round(AO_OFFSET_BLOCKS / cs));
+        // Halo must cover aoStepCells (±8 blocks) + 1 neighbor for exposed-face culling.
+        int pad = Math.max(2, aoStepCells);
         int w = n + pad * 2;
-        float cs = baseXZ * (float) step;
-        float cy = baseYStep * (float) step;
         int layers = (int) Math.ceil(MAX_CLOUD_HEIGHT / cy);
 
         float originX = (rx * (long) VOLUME_REGION_CELLS + offX) * (float) baseXZ;
         float originZ = (rz * (long) VOLUME_REGION_CELLS + offZ) * (float) baseXZ;
-        float baseY = s.baseY;
+        float baseY = s != null ? s.baseY : 192f;
+        float shellBand = quality >= 2 ? 0.095f : (quality == 1 ? 0.075f : 0.0f);
 
         float sunLen = (float) Math.sqrt(sunX * sunX + sunY * sunY + sunZ * sunZ);
         if (sunLen < 1e-4f) {
@@ -212,6 +221,7 @@ public final class CloudMesher {
         int occSize = w * w * layers;
         if (occBuf.length < occSize) {
             occBuf = new byte[occSize];
+            opacityBuf = new float[occSize];
             clusterHBuf = new float[occSize];
             rawLightBuf = new float[occSize];
         } else {
@@ -262,7 +272,16 @@ public final class CloudMesher {
                     }
                     if (evaluateColumnPoint(worldX, worldY, worldZ)) {
                         int idx = index(gx, y, gz, w);
-                        occBuf[idx] = 1;
+                        float botMargin = (worldY - baseY - (float) lift) * 0.012f;
+                        float margin = Math.min(lastMargin, botMargin);
+                        if (shellBand > 0f && margin < shellBand) {
+                            occBuf[idx] = 2;
+                            float t = clamp01(margin / shellBand);
+                            opacityBuf[idx] = EDGE_MIN_OPACITY + (EDGE_OPACITY - EDGE_MIN_OPACITY) * t;
+                        } else {
+                            occBuf[idx] = 1;
+                            opacityBuf[idx] = CORE_OPACITY;
+                        }
                         clusterHBuf[idx] = lastClusterH;
                         if (x >= 0 && x < n && z >= 0 && z < n) {
                             anyOccupied = true;
@@ -283,7 +302,6 @@ public final class CloudMesher {
         float rayMaxZ = originZ + (n + pad) * cs + Math.max(0f, sz * SUN_MARCH_REACH);
         gatherEllipsoids(rayMinX, rayMaxX, rayMinZ, rayMaxZ, baseY);
 
-        int aoStepCells = Math.max(1, Math.round(AO_OFFSET_BLOCKS / cs));
         int faceCount = 0;
         for (int y = 0; y < layers; y++) {
             float worldY = baseY + (y + 0.5f) * cy;
@@ -293,10 +311,11 @@ public final class CloudMesher {
                 for (int x = 0; x < n; x++) {
                     int gx = x + pad;
                     int idx = index(gx, y, gz, w);
-                    if (occBuf[idx] == 0) {
+                    byte occ = occBuf[idx];
+                    if (occ == 0) {
                         continue;
                     }
-                    int ef = exposedFaces(occBuf, gx, y, gz, w, layers);
+                    int ef = exposedFacesForType(occBuf, occ, gx, y, gz, w, layers);
                     if (ef == 0) {
                         continue;
                     }
@@ -328,9 +347,9 @@ public final class CloudMesher {
                     // 3. hn = clamp((cell.y * 4) / H, 0, 1)
                     float hn = clamp01((worldY - baseY - 0.5f * cy) / clusterHBuf[idx]);
 
-                    // 4. lit = clamp(0.55*exp(-0.30*thick) + 0.30*hn + 0.30*(1-ao), 0, 1)
+                    // 4. lit = clamp(0.54*exp(-0.30*thick) + 0.28*hn + 0.28*(1-ao), 0, 1)
                     float sunlit = (float) Math.exp(-0.30 * thick);
-                    rawLightBuf[idx] = clamp01(0.55f * sunlit + 0.30f * hn + 0.30f * (1f - ao));
+                    rawLightBuf[idx] = clamp01(0.54f * sunlit + 0.28f * hn + 0.28f * (1f - ao));
                 }
             }
         }
@@ -340,7 +359,7 @@ public final class CloudMesher {
         }
 
         float[] out = new float[faceCount * CloudEngine.VOLUME_FLOATS_PER_QUAD];
-        int quads = emitGreedyVolumeFaces(occBuf, rawLightBuf, n, pad, w, layers, cs, cy, baseY, out);
+        int quads = emitGreedyVolumeFaces(occBuf, opacityBuf, rawLightBuf, n, pad, w, layers, cs, cy, baseY, quality >= 1, out);
         return quads == 0 ? EMPTY
                 : (quads == faceCount ? out : Arrays.copyOf(out, quads * CloudEngine.VOLUME_FLOATS_PER_QUAD));
     }
@@ -383,28 +402,36 @@ public final class CloudMesher {
     }
 
     /**
-     * Emits exposed faces (bottom faces multiplied by 0.75) and greedily merges
-     * adjacent coplanar faces with matching light within MERGE_LIGHT_TOL.
+     * Emits exposed faces (core occ=1 faces plus optional translucent feathered shell occ=2 faces),
+     * greedily merging adjacent coplanar faces with matching type/opacity and light within MERGE_LIGHT_TOL,
+     * and smoothing per-vertex lighting across shared grid corners.
      */
-    private int emitGreedyVolumeFaces(byte[] occupied, float[] voxelLight,
+    private int emitGreedyVolumeFaces(byte[] occupied, float[] opacities, float[] voxelLight,
                                       int n, int pad, int w, int layers,
-                                      float cs, float cy, float baseY, float[] out) {
+                                      float cs, float cy, float baseY, boolean smoothLighting, float[] out) {
         int quads = 0;
         int maxSpanXZ = Math.max(4, Math.round(32f / cs));
         int maxSpanY = Math.max(4, Math.round(32f / cy));
         int sliceCells = Math.max(n * n, n * layers);
+        int cornerCells = (Math.max(n, layers) + 1) * (n + 1);
         if (sliceMaskBuf.length < sliceCells) {
             sliceMaskBuf = new byte[sliceCells];
             sliceLightBuf = new float[sliceCells];
+            sliceOpacityBuf = new float[sliceCells];
+        }
+        if (sliceCornerLightBuf.length < cornerCells) {
+            sliceCornerLightBuf = new float[cornerCells];
         }
         byte[] mask = sliceMaskBuf;
         float[] lights = sliceLightBuf;
+        float[] sliceOpacities = sliceOpacityBuf;
+        float[] corners = sliceCornerLightBuf;
 
-        // +Y (top, face 0) and -Y (bottom, face 1 -> lit *= 0.75)
+        // +Y (top, face 0) and -Y (bottom, face 1 -> lit *= 0.68 for deeper shaded undersides)
         for (int dir = 0; dir < 2; dir++) {
             int dy = dir == 0 ? 1 : -1;
             int faceIdx = dir == 0 ? FACE_TOP : FACE_BOTTOM;
-            float faceMul = dir == 0 ? 1.0f : 0.75f;
+            float faceMul = dir == 0 ? 1.0f : 0.68f;
             for (int y = 0; y < layers; y++) {
                 boolean any = false;
                 int ny = y + dy;
@@ -416,9 +443,11 @@ public final class CloudMesher {
                         int gx = x + pad;
                         int vIdx = index(gx, y, gz, w);
                         int cell = row + x;
-                        if (occupied[vIdx] != 0 && !isOccupied(occupied, gx, ny, gz, w, layers)) {
-                            mask[cell] = 1;
+                        byte occ = occupied[vIdx];
+                        if (isFaceVisible(occ, occupied, gx, ny, gz, w, layers)) {
+                            mask[cell] = occ;
                             lights[cell] = voxelLight[vIdx] * faceMul;
+                            sliceOpacities[cell] = opacities[vIdx];
                             any = true;
                         } else {
                             mask[cell] = 0;
@@ -428,17 +457,21 @@ public final class CloudMesher {
                 if (!any) {
                     continue;
                 }
+                if (smoothLighting) {
+                    computeCornerLights(mask, lights, n, n, corners);
+                }
                 float planeY = baseY + cyPlane * cy;
                 for (int z = 0; z < n; z++) {
                     for (int x = 0; x < n; x++) {
                         int startCell = z * n + x;
-                        if (mask[startCell] == 0) {
+                        byte refType = mask[startCell];
+                        if (refType == 0) {
                             continue;
                         }
                         float refLit = lights[startCell];
+                        float refOp = sliceOpacities[startCell];
                         int rw = 1;
-                        while (x + rw < n && rw < maxSpanXZ && mask[z * n + x + rw] != 0
-                                && Math.abs(lights[z * n + x + rw] - refLit) <= MERGE_LIGHT_TOL) {
+                        while (x + rw < n && rw < maxSpanXZ && canMerge(mask, lights, sliceOpacities, z * n + x + rw, refType, refLit, refOp)) {
                             rw++;
                         }
                         int rh = 1;
@@ -446,8 +479,7 @@ public final class CloudMesher {
                         while (z + rh < n && rh < maxSpanXZ) {
                             int rRow = (z + rh) * n;
                             for (int kx = 0; kx < rw; kx++) {
-                                int c = rRow + x + kx;
-                                if (mask[c] == 0 || Math.abs(lights[c] - refLit) > MERGE_LIGHT_TOL) {
+                                if (!canMerge(mask, lights, sliceOpacities, rRow + x + kx, refType, refLit, refOp)) {
                                     break growZ;
                                 }
                             }
@@ -463,16 +495,21 @@ public final class CloudMesher {
                         float x1 = (x + rw) * cs + EDGE_EPS;
                         float z0 = z * cs - EDGE_EPS;
                         float z1 = (z + rh) * cs + EDGE_EPS;
+                        int cw = n + 1;
+                        float l00 = smoothLighting ? corners[z * cw + x] : refLit;
+                        float l10 = smoothLighting ? corners[z * cw + (x + rw)] : refLit;
+                        float l11 = smoothLighting ? corners[(z + rh) * cw + (x + rw)] : refLit;
+                        float l01 = smoothLighting ? corners[(z + rh) * cw + x] : refLit;
                         if (dir == 0) {
                             quads = pushVolume(out, quads,
                                     x0, planeY, z0, x1, planeY, z0,
                                     x1, planeY, z1, x0, planeY, z1,
-                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
+                                    faceIdx, refOp, l00, l10, l11, l01);
                         } else {
                             quads = pushVolume(out, quads,
                                     x0, planeY, z0, x0, planeY, z1,
                                     x1, planeY, z1, x1, planeY, z0,
-                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
+                                    faceIdx, refOp, l00, l01, l11, l10);
                         }
                     }
                 }
@@ -494,9 +531,11 @@ public final class CloudMesher {
                         int gz = z + pad;
                         int vIdx = index(gx, y, gz, w);
                         int cell = row + z;
-                        if (occupied[vIdx] != 0 && !isOccupied(occupied, nx, y, gz, w, layers)) {
-                            mask[cell] = 1;
+                        byte occ = occupied[vIdx];
+                        if (isFaceVisible(occ, occupied, nx, y, gz, w, layers)) {
+                            mask[cell] = occ;
                             lights[cell] = voxelLight[vIdx];
+                            sliceOpacities[cell] = opacities[vIdx];
                             any = true;
                         } else {
                             mask[cell] = 0;
@@ -506,17 +545,21 @@ public final class CloudMesher {
                 if (!any) {
                     continue;
                 }
+                if (smoothLighting) {
+                    computeCornerLights(mask, lights, n, layers, corners);
+                }
                 float planeX = cxPlane * cs;
                 for (int y = 0; y < layers; y++) {
                     for (int z = 0; z < n; z++) {
                         int startCell = y * n + z;
-                        if (mask[startCell] == 0) {
+                        byte refType = mask[startCell];
+                        if (refType == 0) {
                             continue;
                         }
                         float refLit = lights[startCell];
+                        float refOp = sliceOpacities[startCell];
                         int rw = 1;
-                        while (z + rw < n && rw < maxSpanXZ && mask[y * n + z + rw] != 0
-                                && Math.abs(lights[y * n + z + rw] - refLit) <= MERGE_LIGHT_TOL) {
+                        while (z + rw < n && rw < maxSpanXZ && canMerge(mask, lights, sliceOpacities, y * n + z + rw, refType, refLit, refOp)) {
                             rw++;
                         }
                         int rh = 1;
@@ -524,8 +567,7 @@ public final class CloudMesher {
                         while (y + rh < layers && rh < maxSpanY) {
                             int rRow = (y + rh) * n;
                             for (int kz = 0; kz < rw; kz++) {
-                                int c = rRow + z + kz;
-                                if (mask[c] == 0 || Math.abs(lights[c] - refLit) > MERGE_LIGHT_TOL) {
+                                if (!canMerge(mask, lights, sliceOpacities, rRow + z + kz, refType, refLit, refOp)) {
                                     break growY;
                                 }
                             }
@@ -541,16 +583,21 @@ public final class CloudMesher {
                         float z1 = (z + rw) * cs + EDGE_EPS;
                         float y0 = baseY + y * cy - EDGE_EPS;
                         float y1 = baseY + (y + rh) * cy + EDGE_EPS;
+                        int cw = n + 1;
+                        float l00 = smoothLighting ? corners[y * cw + z] : refLit;
+                        float l10 = smoothLighting ? corners[y * cw + (z + rw)] : refLit;
+                        float l11 = smoothLighting ? corners[(y + rh) * cw + (z + rw)] : refLit;
+                        float l01 = smoothLighting ? corners[(y + rh) * cw + z] : refLit;
                         if (dir == 0) {
                             quads = pushVolume(out, quads,
                                     planeX, y0, z0, planeX, y0, z1,
                                     planeX, y1, z1, planeX, y1, z0,
-                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
+                                    faceIdx, refOp, l00, l10, l11, l01);
                         } else {
                             quads = pushVolume(out, quads,
                                     planeX, y0, z0, planeX, y1, z0,
                                     planeX, y1, z1, planeX, y0, z1,
-                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
+                                    faceIdx, refOp, l00, l01, l11, l10);
                         }
                     }
                 }
@@ -572,9 +619,11 @@ public final class CloudMesher {
                         int gx = x + pad;
                         int vIdx = index(gx, y, gz, w);
                         int cell = row + x;
-                        if (occupied[vIdx] != 0 && !isOccupied(occupied, gx, y, nz, w, layers)) {
-                            mask[cell] = 1;
+                        byte occ = occupied[vIdx];
+                        if (isFaceVisible(occ, occupied, gx, y, nz, w, layers)) {
+                            mask[cell] = occ;
                             lights[cell] = voxelLight[vIdx];
+                            sliceOpacities[cell] = opacities[vIdx];
                             any = true;
                         } else {
                             mask[cell] = 0;
@@ -584,17 +633,21 @@ public final class CloudMesher {
                 if (!any) {
                     continue;
                 }
+                if (smoothLighting) {
+                    computeCornerLights(mask, lights, n, layers, corners);
+                }
                 float planeZ = czPlane * cs;
                 for (int y = 0; y < layers; y++) {
                     for (int x = 0; x < n; x++) {
                         int startCell = y * n + x;
-                        if (mask[startCell] == 0) {
+                        byte refType = mask[startCell];
+                        if (refType == 0) {
                             continue;
                         }
                         float refLit = lights[startCell];
+                        float refOp = sliceOpacities[startCell];
                         int rw = 1;
-                        while (x + rw < n && rw < maxSpanXZ && mask[y * n + x + rw] != 0
-                                && Math.abs(lights[y * n + x + rw] - refLit) <= MERGE_LIGHT_TOL) {
+                        while (x + rw < n && rw < maxSpanXZ && canMerge(mask, lights, sliceOpacities, y * n + x + rw, refType, refLit, refOp)) {
                             rw++;
                         }
                         int rh = 1;
@@ -602,8 +655,7 @@ public final class CloudMesher {
                         while (y + rh < layers && rh < maxSpanY) {
                             int rRow = (y + rh) * n;
                             for (int kx = 0; kx < rw; kx++) {
-                                int c = rRow + x + kx;
-                                if (mask[c] == 0 || Math.abs(lights[c] - refLit) > MERGE_LIGHT_TOL) {
+                                if (!canMerge(mask, lights, sliceOpacities, rRow + x + kx, refType, refLit, refOp)) {
                                     break growY;
                                 }
                             }
@@ -619,16 +671,21 @@ public final class CloudMesher {
                         float x1 = (x + rw) * cs + EDGE_EPS;
                         float y0 = baseY + y * cy - EDGE_EPS;
                         float y1 = baseY + (y + rh) * cy + EDGE_EPS;
+                        int cw = n + 1;
+                        float l00 = smoothLighting ? corners[y * cw + x] : refLit;
+                        float l10 = smoothLighting ? corners[y * cw + (x + rw)] : refLit;
+                        float l11 = smoothLighting ? corners[(y + rh) * cw + (x + rw)] : refLit;
+                        float l01 = smoothLighting ? corners[(y + rh) * cw + x] : refLit;
                         if (dir == 0) {
                             quads = pushVolume(out, quads,
                                     x0, y0, planeZ, x1, y0, planeZ,
                                     x1, y1, planeZ, x0, y1, planeZ,
-                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
+                                    faceIdx, refOp, l00, l10, l11, l01);
                         } else {
                             quads = pushVolume(out, quads,
                                     x0, y0, planeZ, x0, y1, planeZ,
                                     x1, y1, planeZ, x1, y0, planeZ,
-                                    faceIdx, CORE_OPACITY, refLit, refLit, refLit, refLit);
+                                    faceIdx, refOp, l00, l01, l11, l10);
                         }
                     }
                 }
@@ -636,6 +693,71 @@ public final class CloudMesher {
         }
 
         return quads;
+    }
+
+    private static boolean canMerge(byte[] mask, float[] lights, float[] opacities,
+                                    int cell, byte refType, float refLit, float refOp) {
+        if (mask[cell] != refType) {
+            return false;
+        }
+        if (Math.abs(lights[cell] - refLit) > MERGE_LIGHT_TOL) {
+            return false;
+        }
+        return refType == 1 || Math.abs(opacities[cell] - refOp) <= 0.05f;
+    }
+
+    private static void computeCornerLights(byte[] mask, float[] lights, int uSize, int vSize, float[] outCorners) {
+        int cw = uSize + 1;
+        for (int cv = 0; cv <= vSize; cv++) {
+            for (int cu = 0; cu <= uSize; cu++) {
+                float sum = 0f;
+                int count = 0;
+                for (int dv = -1; dv <= 0; dv++) {
+                    int vv = cv + dv;
+                    if (vv < 0 || vv >= vSize) continue;
+                    int row = vv * uSize;
+                    for (int du = -1; du <= 0; du++) {
+                        int uu = cu + du;
+                        if (uu < 0 || uu >= uSize) continue;
+                        int idx = row + uu;
+                        if (mask[idx] != 0) {
+                            sum += lights[idx];
+                            count++;
+                        }
+                    }
+                }
+                outCorners[cv * cw + cu] = count > 0 ? sum / count : 0.8f;
+            }
+        }
+    }
+
+    private static boolean isFaceVisible(byte occ, byte[] occupied, int nx, int ny, int nz, int w, int layers) {
+        if (occ == 0) {
+            return false;
+        }
+        byte nOcc = neighborOcc(occupied, nx, ny, nz, w, layers);
+        if (occ == 1) {
+            return nOcc != 1; // Solid core exposes faces against both air and translucent outer shell
+        }
+        return nOcc == 0; // Feathered outer shell only exposes outer air boundary
+    }
+
+    private static int exposedFacesForType(byte[] occupied, byte occ, int x, int y, int z, int w, int layers) {
+        int count = 0;
+        if (isFaceVisible(occ, occupied, x, y + 1, z, w, layers)) count++;
+        if (isFaceVisible(occ, occupied, x, y - 1, z, w, layers)) count++;
+        if (isFaceVisible(occ, occupied, x + 1, y, z, w, layers)) count++;
+        if (isFaceVisible(occ, occupied, x - 1, y, z, w, layers)) count++;
+        if (isFaceVisible(occ, occupied, x, y, z + 1, w, layers)) count++;
+        if (isFaceVisible(occ, occupied, x, y, z - 1, w, layers)) count++;
+        return count;
+    }
+
+    private static byte neighborOcc(byte[] occupied, int x, int y, int z, int w, int layers) {
+        if (x < 0 || x >= w || z < 0 || z >= w || y < 0 || y >= layers) {
+            return 0;
+        }
+        return occupied[index(x, y, z, w)];
     }
 
     /** Direct world-coordinate fill query matching cloud_reference.py for any point. */
@@ -821,11 +943,17 @@ public final class CloudMesher {
         }
         lastClusterH = ellClusterH[bestIdx];
         if (minD2 < MIN_ENVELOPE_SQ) {
+            lastMargin = 0.40f;
             return true;
         }
         double d = Math.sqrt(minD2);
         double w = fbm(wx, wy, wz);
-        return d < 1.0 + 0.8 * (w - 0.5);
+        double threshold = 1.0 + 0.8 * (w - 0.5);
+        if (d < threshold) {
+            lastMargin = (float) (threshold - d);
+            return true;
+        }
+        return false;
     }
 
     /** Full world-space shape test over all gathered ellipsoids: d < 1 + 0.8*(w - 0.5) and y-base >= lift. */

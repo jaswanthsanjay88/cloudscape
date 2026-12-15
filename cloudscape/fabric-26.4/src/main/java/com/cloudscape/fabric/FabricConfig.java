@@ -30,9 +30,12 @@ public final class FabricConfig {
         try {
             Path sourceFile = Files.exists(file) ? file : (Files.exists(legacyFile) ? legacyFile : null);
             if (sourceFile != null) {
-                CloudSettings loaded = GSON.fromJson(Files.readString(sourceFile), CloudSettings.class);
+                String raw = Files.readString(sourceFile);
+                CloudSettings loaded = GSON.fromJson(raw, CloudSettings.class);
                 if (loaded != null) {
-                    boolean migrated = !Files.exists(file);
+                    boolean migrated = !Files.exists(file)
+                            || !raw.contains("yieldToVolumetricShaderClouds")
+                            || !raw.contains("cloudQuality");
                     if ((loaded.cellSizeXZ == 2 && loaded.cellSizeY == 2 && loaded.layers == 140)
                             || (loaded.cellSizeXZ == 4 && loaded.cellSizeY == 4 && loaded.layers == 51)) {
                         loaded.cellSizeXZ = 4;

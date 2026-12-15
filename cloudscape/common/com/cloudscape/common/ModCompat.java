@@ -20,8 +20,13 @@ public final class ModCompat {
     private static Method irisIsShaderPackInUse;
     private static Method irisIsShadowPass;
     private static Method irisAssignPipeline;
+    private static Method irisGetPipelineManager;
+    private static Method irisGetPipelineNullable;
+    private static Method irisGetCloudSetting;
     private static Object irisProgramClouds;
     private static Object irisProgramBasic;
+    private static volatile Object irisCloudsVertexFormat;
+    private static volatile boolean irisCloudsFormatChecked;
 
     private static volatile boolean dhInit;
     private static Object dhDelayedConfigs;
@@ -78,6 +83,71 @@ public final class ModCompat {
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    /**
+     * Returns true when the active shader pack explicitly disables vanilla/geometry
+     * clouds (CloudSetting.OFF in shaders.properties), which packs like Complementary
+     * Unbound, BSL, and MakeUp set when they render their own volumetric clouds.
+     */
+    public static boolean isShaderPackDisablingClouds() {
+        if (!isShaderPackInUse()) {
+            return false;
+        }
+        if (irisGetPipelineManager == null) {
+            return false;
+        }
+        try {
+            Object mgr = irisGetPipelineManager.invoke(null);
+            if (mgr == null) {
+                return false;
+            }
+            if (irisGetPipelineNullable == null) {
+                irisGetPipelineNullable = mgr.getClass().getMethod("getPipelineNullable");
+            }
+            Object pipeline = irisGetPipelineNullable.invoke(mgr);
+            if (pipeline == null) {
+                return false;
+            }
+            if (irisGetCloudSetting == null) {
+                irisGetCloudSetting = pipeline.getClass().getMethod("getCloudSetting");
+            }
+            Object setting = irisGetCloudSetting.invoke(pipeline);
+            return setting != null && "OFF".equals(setting.toString());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Returns Iris's {@code IrisVertexFormats.CLOUDS} (Position + Color + Normal) when
+     * running under Iris on MC 26.x so {@code gbuffers_clouds} receives real normals.
+     */
+    public static Object getIrisCloudsVertexFormat() {
+        if (!irisCloudsFormatChecked) {
+            synchronized (ModCompat.class) {
+                if (!irisCloudsFormatChecked) {
+                    irisCloudsFormatChecked = true;
+                    ClassLoader cl = ModCompat.class.getClassLoader();
+                    for (String clsName : new String[]{
+                            "net.irisshaders.iris.vertices.IrisVertexFormats",
+                            "net.coderbot.iris.vertices.IrisVertexFormats"
+                    }) {
+                        try {
+                            Class<?> fmtCls = Class.forName(clsName, false, cl);
+                            Field cloudsField = fmtCls.getField("CLOUDS");
+                            irisCloudsVertexFormat = cloudsField.get(null);
+                            if (irisCloudsVertexFormat != null) {
+                                break;
+                            }
+                        } catch (Throwable ignored) {
+                            // Try next namespace or degrade gracefully when Iris is absent
+                        }
+                    }
+                }
+            }
+        }
+        return irisCloudsVertexFormat;
     }
 
     /**
@@ -148,6 +218,13 @@ public final class ModCompat {
                         }
                     } catch (Throwable ignored) {
                         // Older Iris API (1.21.1) has no assignPipeline(RenderPipeline, IrisProgram)
+                    }
+                    try {
+                        String irisMain = i == 0 ? "net.irisshaders.iris.Iris" : "net.coderbot.iris.Iris";
+                        Class<?> irisCls = Class.forName(irisMain, false, cl);
+                        irisGetPipelineManager = irisCls.getMethod("getPipelineManager");
+                    } catch (Throwable ignored) {
+                        // Optional pipeline cloud-setting probe
                     }
                     break;
                 } catch (Throwable ignored) {

@@ -23,9 +23,13 @@ public final class FabricConfig {
         CloudSettings settings = new CloudSettings();
         try {
             if (Files.exists(file)) {
-                CloudSettings loaded = GSON.fromJson(Files.readString(file), CloudSettings.class);
+                String raw = Files.readString(file);
+                CloudSettings loaded = GSON.fromJson(raw, CloudSettings.class);
                 if (loaded != null) {
                     settings = loaded;
+                    if (!raw.contains("yieldToVolumetricShaderClouds") || !raw.contains("cloudQuality")) {
+                        Files.writeString(file, GSON.toJson(settings));
+                    }
                 }
             } else if (Files.exists(legacyFile)) {
                 CloudSettings loaded = GSON.fromJson(Files.readString(legacyFile), CloudSettings.class);
