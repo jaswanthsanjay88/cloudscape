@@ -457,8 +457,9 @@ public final class CloudRenderer {
             int faceDir = clampFaceDir(src[o + 12]);
             float bias = dirBias[faceDir];
             int packedNormal = PACKED_FACE_NORMALS[faceDir];
-            float opacity = clamp01(src[o + 13]) * userAlpha;
-            boolean isEdge = opacity < 0.99f;
+            float rawOpacity = clamp01(src[o + 13]);
+            boolean isEdge = rawOpacity < 0.99f;
+            float opacity = isEdge ? rawOpacity : 1.0f;
             ByteBuffer dst = isEdge ? edgeBytes : coreBytes;
 
             putLitVertex(dst, lx0, ly0, lz0, src[o + 14], bias, opacity, isEdge,
@@ -541,12 +542,12 @@ public final class CloudRenderer {
             if (f == CloudMesher.FACE_TOP) {
                 dirBias[f] = (0.94f + 0.06f * clamp01(dot)) * shaderDamp;
             } else if (f == CloudMesher.FACE_BOTTOM) {
-                // Darken undersides noticeably without flattening shadows.
-                dirBias[f] = 0.72f * shaderDamp;
+                // Darken undersides noticeably; in shader mode leave headroom for the pack's own normal shading.
+                dirBias[f] = (shaderMode ? 0.84f : 0.74f) * shaderDamp;
             } else {
                 // Sun-facing vertical sides brighten toward the light; opposite sides shade darker.
-                float sideLit = 0.83f + 0.16f * dot * rainAtten;
-                dirBias[f] = clamp(sideLit, 0.66f, 0.99f) * shaderDamp;
+                float sideLit = 0.84f + 0.15f * dot * rainAtten;
+                dirBias[f] = clamp(sideLit, 0.68f, 0.99f) * shaderDamp;
             }
         }
 

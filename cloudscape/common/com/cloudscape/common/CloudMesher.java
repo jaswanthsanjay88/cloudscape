@@ -25,10 +25,10 @@ public final class CloudMesher {
     public static final int FACE_NORTH = 5;
     public static final int FACE_COUNT = 6;
 
-    /** Dense core is 100% opaque; soft feathered edge puffs blend around 38%-70% opacity. */
+    /** Dense core is 100% opaque; soft feathered outer wisps blend gently around 58%-88% opacity. */
     public static final float CORE_OPACITY = 1.00f;
-    public static final float EDGE_OPACITY = 0.68f;
-    private static final float EDGE_MIN_OPACITY = 0.36f;
+    public static final float EDGE_OPACITY = 0.88f;
+    private static final float EDGE_MIN_OPACITY = 0.58f;
 
     /** Exact grid & sun constants from cloud_reference.py. */
     private static final float CELL_SIZE = 4f;
@@ -199,7 +199,7 @@ public final class CloudMesher {
         float originX = (rx * (long) VOLUME_REGION_CELLS + offX) * (float) baseXZ;
         float originZ = (rz * (long) VOLUME_REGION_CELLS + offZ) * (float) baseXZ;
         float baseY = s != null ? s.baseY : 192f;
-        float shellBand = quality >= 2 ? 0.095f : (quality == 1 ? 0.075f : 0.0f);
+        float shellBand = quality >= 2 ? 0.036f : (quality == 1 ? 0.022f : 0.0f);
 
         float sunLen = (float) Math.sqrt(sunX * sunX + sunY * sunY + sunZ * sunZ);
         if (sunLen < 1e-4f) {
@@ -272,11 +272,9 @@ public final class CloudMesher {
                     }
                     if (evaluateColumnPoint(worldX, worldY, worldZ)) {
                         int idx = index(gx, y, gz, w);
-                        float botMargin = (worldY - baseY - (float) lift) * 0.012f;
-                        float margin = Math.min(lastMargin, botMargin);
-                        if (shellBand > 0f && margin < shellBand) {
+                        if (shellBand > 0f && lastMargin < shellBand) {
                             occBuf[idx] = 2;
-                            float t = clamp01(margin / shellBand);
+                            float t = clamp01(lastMargin / shellBand);
                             opacityBuf[idx] = EDGE_MIN_OPACITY + (EDGE_OPACITY - EDGE_MIN_OPACITY) * t;
                         } else {
                             occBuf[idx] = 1;
@@ -427,11 +425,11 @@ public final class CloudMesher {
         float[] sliceOpacities = sliceOpacityBuf;
         float[] corners = sliceCornerLightBuf;
 
-        // +Y (top, face 0) and -Y (bottom, face 1 -> lit *= 0.68 for deeper shaded undersides)
+        // +Y (top, face 0) and -Y (bottom, face 1); renderer applies directional underside bias.
         for (int dir = 0; dir < 2; dir++) {
             int dy = dir == 0 ? 1 : -1;
             int faceIdx = dir == 0 ? FACE_TOP : FACE_BOTTOM;
-            float faceMul = dir == 0 ? 1.0f : 0.68f;
+            float faceMul = 1.0f;
             for (int y = 0; y < layers; y++) {
                 boolean any = false;
                 int ny = y + dy;
