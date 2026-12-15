@@ -560,16 +560,12 @@ public final class CloudRenderer {
         float shaderDamp = shaderMode ? 0.90f : 1.0f;
         for (int f = 0; f < CloudMesher.FACE_COUNT; f++) {
             float dot = FACE_NX[f] * lx + FACE_NY[f] * ly + FACE_NZ[f] * lz;
-            if (f == CloudMesher.FACE_TOP) {
-                dirBias[f] = (0.94f + 0.06f * clamp01(dot)) * shaderDamp;
-            } else if (f == CloudMesher.FACE_BOTTOM) {
-                // Darken undersides noticeably; in shader mode leave headroom for the pack's own normal shading.
-                dirBias[f] = (shaderMode ? 0.86f : 0.78f) * shaderDamp;
-            } else {
-                // Sun-facing vertical sides brighten toward the light; opposite sides shade darker.
-                float sideLit = 0.84f + 0.15f * dot * rainAtten;
-                dirBias[f] = clamp(sideLit, 0.68f, 0.99f) * shaderDamp;
-            }
+            float face = f == CloudMesher.FACE_TOP ? 1.00f
+                    : (f == CloudMesher.FACE_BOTTOM ? 0.70f
+                    : (f == CloudMesher.FACE_EAST || f == CloudMesher.FACE_WEST ? 0.90f : 0.80f));
+            float facing = clamp(dot * 0.5f * rainAtten + 0.62f, 0.20f, 1.00f);
+            float weight = face * (0.76f + 0.24f * facing);
+            dirBias[f] = clamp(weight, 0.64f, 1.00f) * shaderDamp;
         }
 
         float rainMul = rain > 0.01f ? (1f - rainDarkening * 0.65f * rain) : 1f;
@@ -577,17 +573,25 @@ public final class CloudRenderer {
         float nightScale = clamp(nightBrightness / 0.30f, 0.25f, 1.5f);
         float exposureCap = shaderMode ? 0.88f : 0.95f;
 
-        computeStop(stopShadow, SHADOW_R, SHADOW_G, SHADOW_B,
+        // CreateSky SkyFrame palette: sky-matched shadow undersides + warm sunset peak (1.0, 0.68, 0.42)
+        float deepR = lerp(skyRgb[0], SHADOW_R, 0.38f);
+        float deepG = lerp(skyRgb[1], SHADOW_G, 0.38f) + 0.04f * daylight * (1f - rain);
+        float deepB = lerp(skyRgb[2], SHADOW_B, 0.38f);
+        float midR = lerp(skyRgb[0], MID_R, 0.60f);
+        float midG = lerp(skyRgb[1], MID_G, 0.60f) + 0.03f * daylight * (1f - rain);
+        float midB = lerp(skyRgb[2], MID_B, 0.60f);
+
+        computeStop(stopShadow, deepR, deepG, deepB,
                 0.48f, 0.51f, 0.72f,
-                0.088f * nightScale, 0.115f * nightScale, 0.175f * nightScale,
+                0.095f * nightScale, 0.118f * nightScale, 0.175f * nightScale,
                 daylight, sunset, rain, stormDesat, rainMul, exposureCap);
-        computeStop(stopMid, MID_R, MID_G, MID_B,
+        computeStop(stopMid, midR, midG, midB,
                 0.76f, 0.72f, 0.80f,
-                0.165f * nightScale, 0.205f * nightScale, 0.290f * nightScale,
+                0.170f * nightScale, 0.205f * nightScale, 0.285f * nightScale,
                 daylight, sunset, rain, stormDesat, rainMul, exposureCap);
         computeStop(stopSunlit, SUNLIT_R, SUNLIT_G, SUNLIT_B,
-                0.96f, 0.74f, 0.54f,
-                0.330f * nightScale, 0.388f * nightScale, 0.520f * nightScale,
+                1.00f, 0.68f, 0.42f,
+                0.340f * nightScale, 0.380f * nightScale, 0.500f * nightScale,
                 daylight, sunset, rain, stormDesat, rainMul, exposureCap);
     }
 
