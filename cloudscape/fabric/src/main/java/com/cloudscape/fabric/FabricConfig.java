@@ -27,7 +27,11 @@ public final class FabricConfig {
                 CloudSettings loaded = GSON.fromJson(raw, CloudSettings.class);
                 if (loaded != null) {
                     settings = loaded;
-                    if (!raw.contains("yieldToVolumetricShaderClouds") || !raw.contains("cloudQuality")) {
+                    if (!raw.contains("disableShaderPackClouds")) {
+                        settings.disableShaderPackClouds = true;
+                        settings.yieldToVolumetricShaderClouds = false;
+                        Files.writeString(file, GSON.toJson(settings));
+                    } else if (!raw.contains("yieldToVolumetricShaderClouds") || !raw.contains("cloudQuality")) {
                         Files.writeString(file, GSON.toJson(settings));
                     }
                 }

@@ -1,0 +1,15 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.cloudscape.fabric.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "com.cloudscape.fabric.mixin.PixlSkyIrisMixinPlugin",
+  "client": [
+    "LevelRendererPostIrisMixin",
+    "IrisPackOptionsMixin",
+    "IrisConfigMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

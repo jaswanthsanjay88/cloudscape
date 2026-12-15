@@ -173,6 +173,10 @@ public final class CloudEngine {
         settings.nightBrightness = source.nightBrightness;
         settings.respectOptiFine = source.respectOptiFine;
         settings.forceVanillaCloudsOff = source.forceVanillaCloudsOff;
+        settings.shaderSupport = source.shaderSupport;
+        settings.yieldToShaderClouds = source.yieldToShaderClouds;
+        settings.yieldToVolumetricShaderClouds = source.yieldToVolumetricShaderClouds;
+        settings.disableShaderPackClouds = source.disableShaderPackClouds;
         if (meshChanged) {
             markAllDirty();
         }

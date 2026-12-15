@@ -4,6 +4,7 @@ import com.cloudscape.common.CloudEngine;
 import com.cloudscape.common.CloudMesher;
 import com.cloudscape.common.CloudSettings;
 import com.cloudscape.common.ModCompat;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
@@ -176,6 +177,17 @@ public final class CloudRenderer {
      * @param level the client world (time, dimension)
      */
     public void render(RenderPass pass, OitStage oit, LevelRenderState state, ClientLevel level) {
+        render(pass, oit, state, level, false);
+    }
+
+    /**
+     * @param pass         the level render pass we are called from
+     * @param oit          the pass's OIT stage (null outside OIT)
+     * @param state        level render state (camera, sky, weather)
+     * @param level        the client world (time, dimension)
+     * @param postIrisPass true when rendering after Iris finalizes its post-processing pass
+     */
+    public void render(RenderPass pass, OitStage oit, LevelRenderState state, ClientLevel level, boolean postIrisPass) {
         if (pass == null || state == null || !shouldDrawFrame(level)) {
             if (pass == null || state == null) {
                 drawnQuads = 0;
@@ -221,7 +233,9 @@ public final class CloudRenderer {
         engine.ensure(camRX, camRZ, radius);
         engine.rebuildSome(4);
 
-        Matrix4f modelView = RenderSystem.getModelViewMatrixCopy();
+        Matrix4f modelView = (state.cameraRenderState != null && state.cameraRenderState.viewRotationMatrix != null)
+                ? new Matrix4f(state.cameraRenderState.viewRotationMatrix)
+                : RenderSystem.getModelViewMatrixCopy();
         Matrix4fc projection = resolveProjectionMatrix(state);
         boolean hasClipFrustum = false;
         if (projection != null) {
@@ -277,23 +291,28 @@ public final class CloudRenderer {
             return dx * dx + dz * dz;
         }));
 
-        boolean useShaderClouds = s.shaderSupport && ModCompat.isShaderPackInUse()
+        boolean useShaderClouds = !postIrisPass && s.shaderSupport && ModCompat.isShaderPackInUse()
                 && CloudOpaquePipeline.hasShaderCloudsFormat();
 
         var subpass = pass.activeSubpass();
-        CompiledRenderPipeline compiledCore = RenderSystem.getCompiledPipelineNullable(
-                useShaderClouds ? CloudOpaquePipeline.shaderCore() : CloudOpaquePipeline.core(), subpass);
+        RenderPipeline corePipe = postIrisPass
+                ? CloudOpaquePipeline.postCore()
+                : (useShaderClouds ? CloudOpaquePipeline.shaderCore() : CloudOpaquePipeline.core());
+        RenderPipeline edgeDepthPipe = postIrisPass
+                ? CloudOpaquePipeline.postEdgeDepthPrepass()
+                : (useShaderClouds ? CloudOpaquePipeline.shaderEdgeDepthPrepass() : CloudOpaquePipeline.edgeDepthPrepass());
+        RenderPipeline edgeColorPipe = postIrisPass
+                ? CloudOpaquePipeline.postEdgeTranslucent()
+                : (useShaderClouds ? CloudOpaquePipeline.shaderEdgeTranslucent() : CloudOpaquePipeline.edgeTranslucent());
+
+        CompiledRenderPipeline compiledCore = RenderSystem.getCompiledPipelineNullable(corePipe, subpass);
         if (compiledCore == null && s.shaderSupport) {
             compiledCore = RenderSystem.getCompiledPipelineNullable(
                     CloudOpaquePipeline.vanillaFallback(oit), subpass);
             useShaderClouds = false;
         }
-        CompiledRenderPipeline compiledEdgeDepth = RenderSystem.getCompiledPipelineNullable(
-                useShaderClouds ? CloudOpaquePipeline.shaderEdgeDepthPrepass() : CloudOpaquePipeline.edgeDepthPrepass(),
-                subpass);
-        CompiledRenderPipeline compiledEdgeColor = RenderSystem.getCompiledPipelineNullable(
-                useShaderClouds ? CloudOpaquePipeline.shaderEdgeTranslucent() : CloudOpaquePipeline.edgeTranslucent(),
-                subpass);
+        CompiledRenderPipeline compiledEdgeDepth = RenderSystem.getCompiledPipelineNullable(edgeDepthPipe, subpass);
+        CompiledRenderPipeline compiledEdgeColor = RenderSystem.getCompiledPipelineNullable(edgeColorPipe, subpass);
         boolean edgeFallback = false;
         if ((compiledEdgeDepth == null || compiledEdgeColor == null) && s.shaderSupport) {
             compiledEdgeColor = RenderSystem.getCompiledPipelineNullable(

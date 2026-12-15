@@ -35,7 +35,13 @@ public final class FabricConfig {
                 if (loaded != null) {
                     boolean migrated = !Files.exists(file)
                             || !raw.contains("yieldToVolumetricShaderClouds")
+                            || !raw.contains("disableShaderPackClouds")
                             || !raw.contains("cloudQuality");
+                    if (!raw.contains("disableShaderPackClouds")) {
+                        loaded.disableShaderPackClouds = true;
+                        loaded.yieldToVolumetricShaderClouds = false;
+                        migrated = true;
+                    }
                     if ((loaded.cellSizeXZ == 2 && loaded.cellSizeY == 2 && loaded.layers == 140)
                             || (loaded.cellSizeXZ == 4 && loaded.cellSizeY == 4 && loaded.layers == 51)) {
                         loaded.cellSizeXZ = 4;

@@ -22,6 +22,9 @@ public final class CloudOpaquePipeline {
         CLOUDS_CORE,
         CLOUDS_EDGE_DEPTH,
         CLOUDS_EDGE_COLOR,
+        POST_CLOUDS_CORE,
+        POST_CLOUDS_EDGE_DEPTH,
+        POST_CLOUDS_EDGE_COLOR,
         SHADER_CLOUDS_CORE,
         SHADER_CLOUDS_EDGE_DEPTH,
         SHADER_CLOUDS_EDGE_COLOR
@@ -33,6 +36,9 @@ public final class CloudOpaquePipeline {
     private static volatile RenderPipeline corePipeline;
     private static volatile RenderPipeline edgeDepthPipeline;
     private static volatile RenderPipeline edgeColorPipeline;
+    private static volatile RenderPipeline postCorePipeline;
+    private static volatile RenderPipeline postEdgeDepthPipeline;
+    private static volatile RenderPipeline postEdgeColorPipeline;
     private static volatile RenderPipeline shaderCorePipeline;
     private static volatile RenderPipeline shaderEdgeDepthPipeline;
     private static volatile RenderPipeline shaderEdgeColorPipeline;
@@ -119,6 +125,75 @@ public final class CloudOpaquePipeline {
                         .build());
         ModCompat.assignIrisPipeline(pipeline, false);
         edgeColorPipeline = pipeline;
+        return pipeline;
+    }
+
+    /** Post-shader-composite cloud body (not registered with Iris, uses vanilla position_color cleanly after final pass). */
+    public static RenderPipeline postCore() {
+        RenderPipeline cached = postCorePipeline;
+        if (cached != null) {
+            return cached;
+        }
+        RenderPipeline pipeline = RenderPipelines.dynamicPipeline(Key.POST_CLOUDS_CORE, "pixlsky_post_clouds_core", ignored ->
+                RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
+                        .withLocation(Identifier.fromNamespaceAndPath("pixlsky", "post_opaque_clouds"))
+                        .withVertexShader("core/position_color")
+                        .withFragmentShader("core/position_color")
+                        .withBindGroupLayout(BindGroupLayouts.PROJECTION)
+                        .withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
+                        .withVertexBinding(0, DefaultVertexFormat.POSITION_COLOR)
+                        .withPrimitiveTopology(PrimitiveTopology.QUADS)
+                        .withColorTargetState(ColorTargetState.DEFAULT)
+                        .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
+                        .withCull(false)
+                        .build());
+        postCorePipeline = pipeline;
+        return pipeline;
+    }
+
+    /** Depth-only pre-pass for outer edge puffs in post-shader-composite mode. */
+    public static RenderPipeline postEdgeDepthPrepass() {
+        RenderPipeline cached = postEdgeDepthPipeline;
+        if (cached != null) {
+            return cached;
+        }
+        RenderPipeline pipeline = RenderPipelines.dynamicPipeline(Key.POST_CLOUDS_EDGE_DEPTH, "pixlsky_post_edge_depth_prepass", ignored ->
+                RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
+                        .withLocation(Identifier.fromNamespaceAndPath("pixlsky", "post_edge_depth_prepass"))
+                        .withVertexShader("core/position_color")
+                        .withFragmentShader("core/position_color")
+                        .withBindGroupLayout(BindGroupLayouts.PROJECTION)
+                        .withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
+                        .withVertexBinding(0, DefaultVertexFormat.POSITION_COLOR)
+                        .withPrimitiveTopology(PrimitiveTopology.QUADS)
+                        .withColorTargetState(DEPTH_ONLY_COLOR)
+                        .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, true))
+                        .withCull(false)
+                        .build());
+        postEdgeDepthPipeline = pipeline;
+        return pipeline;
+    }
+
+    /** Translucent outer edge pass in post-shader-composite mode tested against pre-pass depth. */
+    public static RenderPipeline postEdgeTranslucent() {
+        RenderPipeline cached = postEdgeColorPipeline;
+        if (cached != null) {
+            return cached;
+        }
+        RenderPipeline pipeline = RenderPipelines.dynamicPipeline(Key.POST_CLOUDS_EDGE_COLOR, "pixlsky_post_edge_translucent", ignored ->
+                RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
+                        .withLocation(Identifier.fromNamespaceAndPath("pixlsky", "post_edge_translucent"))
+                        .withVertexShader("core/position_color")
+                        .withFragmentShader("core/position_color")
+                        .withBindGroupLayout(BindGroupLayouts.PROJECTION)
+                        .withBindGroupLayout(BindGroupLayouts.DYNAMIC_TRANSFORMS)
+                        .withVertexBinding(0, DefaultVertexFormat.POSITION_COLOR)
+                        .withPrimitiveTopology(PrimitiveTopology.QUADS)
+                        .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+                        .withDepthStencilState(new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, false))
+                        .withCull(false)
+                        .build());
+        postEdgeColorPipeline = pipeline;
         return pipeline;
     }
 
