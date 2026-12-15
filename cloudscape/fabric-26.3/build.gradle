@@ -6,7 +6,7 @@ version = '1.0.0'
 group = 'com.cloudscape'
 
 base {
-    archivesName = 'cloudscape-fabric-26.3'
+    archivesName = 'pixlsky-fabric-26.3'
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)

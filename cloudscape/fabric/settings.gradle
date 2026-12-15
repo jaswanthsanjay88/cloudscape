@@ -9,4 +9,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = 'cloudscape-fabric'
+rootProject.name = 'pixlsky-fabric'

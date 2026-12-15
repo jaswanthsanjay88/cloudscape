@@ -1,13 +1,13 @@
 {
   "schemaVersion": 1,
-  "id": "cloudscape",
+  "id": "pixlsky",
   "version": "1.0.0",
-  "name": "Cloudscape",
+  "name": "PixlSky",
   "description": "Replaces the flat vanilla cloud layer with large, blocky, drifting 3D cloud formations. Day/night and storm shading included, and it steps aside automatically when OptiFine is present.",
   "authors": ["suntzu"],
   "contact": {},
   "license": "MIT",
-  "icon": "assets/cloudscape/icon.png",
+  "icon": "assets/pixlsky/icon.png",
   "environment": "client",
   "entrypoints": {
     "client": ["com.cloudscape.fabric.CloudscapeFabricClient"]

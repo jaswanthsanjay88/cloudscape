@@ -1,0 +1,15 @@
+{
+  "mappings.channel": "official",
+  "mappings.csv.artifact": "net.minecraft:mappings_official:1.21.1-20240808.132146@zip",
+  "mappings.csv.file": "C:\\Users\\jaswa\\.gradle\\caches\\minecraftforge\\forgegradle\\mavenizer\\caches\\mcp\\de\\oceanlabs\\mcp\\mcp_config\\1.21.1-20240808.132146\\data\\mapings\\official\\1.21.1\\official.zip",
+  "mappings.obf.artifact": "net.minecraft:mappings_official:1.21.1-20240808.132146:map2obf@tsrg.gz",
+  "mappings.obf.file": "C:\\Users\\jaswa\\.gradle\\caches\\minecraftforge\\forgegradle\\mavenizer\\caches\\mcp\\de\\oceanlabs\\mcp\\mcp_config\\1.21.1-20240808.132146\\data\\mapings\\official\\1.21.1\\official-1.21.1-srg.tsrg.gz",
+  "mappings.srg.artifact": "net.minecraft:mappings_official:1.21.1-20240808.132146:map2srg@tsrg.gz",
+  "mappings.srg.file": "C:\\Users\\jaswa\\.gradle\\caches\\minecraftforge\\forgegradle\\mavenizer\\caches\\mcp\\de\\oceanlabs\\mcp\\mcp_config\\1.21.1-20240808.132146\\data\\mapings\\official\\1.21.1\\official-1.21.1-obf.tsrg.gz",
+  "mappings.version": "1.21.1",
+  "mc.version": "1.21.1",
+  "mcp.artifact": "de.oceanlabs.mcp:mcp_config:1.21.1-20240808.132146@zip",
+  "mcp.version": "1.21.1-20240808.132146",
+  "patcher.modules": "",
+  "spec": "1"
+}

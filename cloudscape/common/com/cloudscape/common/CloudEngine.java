@@ -73,7 +73,7 @@ public final class CloudEngine {
             int threads = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors() / 2));
             AtomicInteger id = new AtomicInteger(1);
             this.mesherExecutor = Executors.newFixedThreadPool(threads, r -> {
-                Thread thread = new Thread(r, "Cloudscape-Mesher-" + id.getAndIncrement());
+                Thread thread = new Thread(r, "PixlSky-Mesher-" + id.getAndIncrement());
                 thread.setDaemon(true);
                 thread.setPriority(Thread.NORM_PRIORITY - 1);
                 return thread;

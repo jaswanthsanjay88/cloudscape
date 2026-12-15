@@ -81,5 +81,5 @@ process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
 
 server.listen(port, () => {
-  console.log(`Cloudscape preview listening on http://localhost:${port}`);
+  console.log(`PixlSky preview listening on http://localhost:${port}`);
 });

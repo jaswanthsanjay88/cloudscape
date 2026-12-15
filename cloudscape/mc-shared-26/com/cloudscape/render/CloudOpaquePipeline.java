@@ -30,9 +30,9 @@ public final class CloudOpaquePipeline {
 
     /** Main cloud body: opaque color write + reverse-Z depth test & write. */
     public static RenderPipeline core() {
-        return RenderPipelines.dynamicPipeline(Key.CLOUDS_CORE, "cloudscape_opaque_clouds", ignored ->
+        return RenderPipelines.dynamicPipeline(Key.CLOUDS_CORE, "pixlsky_opaque_clouds", ignored ->
                 RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
-                        .withLocation(Identifier.fromNamespaceAndPath("cloudscape", "opaque_clouds"))
+                        .withLocation(Identifier.fromNamespaceAndPath("pixlsky", "opaque_clouds"))
                         .withVertexShader("core/position_color")
                         .withFragmentShader("core/position_color")
                         .withBindGroupLayout(BindGroupLayouts.PROJECTION)
@@ -47,9 +47,9 @@ public final class CloudOpaquePipeline {
 
     /** Depth-only pre-pass for outer edge puffs so hidden inner faces never bleed through. */
     public static RenderPipeline edgeDepthPrepass() {
-        return RenderPipelines.dynamicPipeline(Key.CLOUDS_EDGE_DEPTH, "cloudscape_edge_depth_prepass", ignored ->
+        return RenderPipelines.dynamicPipeline(Key.CLOUDS_EDGE_DEPTH, "pixlsky_edge_depth_prepass", ignored ->
                 RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
-                        .withLocation(Identifier.fromNamespaceAndPath("cloudscape", "edge_depth_prepass"))
+                        .withLocation(Identifier.fromNamespaceAndPath("pixlsky", "edge_depth_prepass"))
                         .withVertexShader("core/position_color")
                         .withFragmentShader("core/position_color")
                         .withBindGroupLayout(BindGroupLayouts.PROJECTION)
@@ -64,9 +64,9 @@ public final class CloudOpaquePipeline {
 
     /** Translucent outer edge pass (~70% opacity) tested against the depth pre-pass. */
     public static RenderPipeline edgeTranslucent() {
-        return RenderPipelines.dynamicPipeline(Key.CLOUDS_EDGE_COLOR, "cloudscape_edge_translucent", ignored ->
+        return RenderPipelines.dynamicPipeline(Key.CLOUDS_EDGE_COLOR, "pixlsky_edge_translucent", ignored ->
                 RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
-                        .withLocation(Identifier.fromNamespaceAndPath("cloudscape", "edge_translucent"))
+                        .withLocation(Identifier.fromNamespaceAndPath("pixlsky", "edge_translucent"))
                         .withVertexShader("core/position_color")
                         .withFragmentShader("core/position_color")
                         .withBindGroupLayout(BindGroupLayouts.PROJECTION)

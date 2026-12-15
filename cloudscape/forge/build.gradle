@@ -7,7 +7,7 @@ version = '1.0.0'
 group = 'com.cloudscape'
 
 base {
-    archivesName = 'cloudscape-forge-1.21.1'
+    archivesName = 'pixlsky-forge-1.21.1'
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(21)
@@ -38,10 +38,10 @@ tasks.withType(JavaCompile).configureEach {
 jar {
     manifest {
         attributes([
-                'Specification-Title'   : 'cloudscape',
+                'Specification-Title'   : 'pixlsky',
                 'Specification-Vendor'  : 'suntzu',
                 'Specification-Version' : '1',
-                'Implementation-Title'  : 'Cloudscape',
+                'Implementation-Title'  : 'PixlSky',
                 'Implementation-Version': '1.0.0'
         ])
     }

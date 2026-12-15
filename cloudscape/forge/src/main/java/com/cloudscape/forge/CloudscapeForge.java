@@ -7,16 +7,16 @@ import net.minecraftforge.fml.config.ModConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-/** Cloudscape — big blocky 3D clouds. Client-side only; does nothing on servers. */
+/** PixlSky — big blocky 3D clouds. Client-side only; does nothing on servers. */
 @Mod(CloudscapeForge.MODID)
 public class CloudscapeForge {
-    public static final String MODID = "cloudscape";
-    public static final Logger LOGGER = LoggerFactory.getLogger("Cloudscape");
+    public static final String MODID = "pixlsky";
+    public static final Logger LOGGER = LoggerFactory.getLogger("PixlSky");
 
     public CloudscapeForge() {
         ModLoadingContext.get().registerConfig(ModConfig.Type.CLIENT, ForgeConfig.SPEC);
         if (OptiFineCompat.detected()) {
-            LOGGER.info("[Cloudscape] OptiFine detected - standing aside so its own custom clouds render. Set respectOptiFine=false in the client config to override.");
+            LOGGER.info("[PixlSky] OptiFine detected - standing aside so its own custom clouds render. Set respectOptiFine=false in the client config to override.");
         }
     }
 }

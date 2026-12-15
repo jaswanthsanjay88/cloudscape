@@ -17,7 +17,9 @@ public final class FabricConfig {
     }
 
     public static CloudSettings load() {
-        Path file = FabricLoader.getInstance().getConfigDir().resolve("cloudscape.json");
+        Path configDir = FabricLoader.getInstance().getConfigDir();
+        Path file = configDir.resolve("pixlsky.json");
+        Path legacyFile = configDir.resolve("cloudscape.json");
         CloudSettings settings = new CloudSettings();
         settings.baseY = 192;
         settings.cellSizeXZ = 4;
@@ -26,10 +28,11 @@ public final class FabricConfig {
         settings.cloudDistance = 2200f;
         settings.alpha = 1f;
         try {
-            if (Files.exists(file)) {
-                CloudSettings loaded = GSON.fromJson(Files.readString(file), CloudSettings.class);
+            Path sourceFile = Files.exists(file) ? file : (Files.exists(legacyFile) ? legacyFile : null);
+            if (sourceFile != null) {
+                CloudSettings loaded = GSON.fromJson(Files.readString(sourceFile), CloudSettings.class);
                 if (loaded != null) {
-                    boolean migrated = false;
+                    boolean migrated = !Files.exists(file);
                     if ((loaded.cellSizeXZ == 2 && loaded.cellSizeY == 2 && loaded.layers == 140)
                             || (loaded.cellSizeXZ == 4 && loaded.cellSizeY == 4 && loaded.layers == 51)) {
                         loaded.cellSizeXZ = 4;
@@ -51,7 +54,7 @@ public final class FabricConfig {
                 Files.writeString(file, GSON.toJson(settings));
             }
         } catch (IOException | RuntimeException e) {
-            CloudscapeFabricClient.LOGGER.warn("[Cloudscape] Could not read cloudscape.json; using defaults", e);
+            CloudscapeFabricClient.LOGGER.warn("[PixlSky] Could not read pixlsky.json; using defaults", e);
         }
         return settings;
     }

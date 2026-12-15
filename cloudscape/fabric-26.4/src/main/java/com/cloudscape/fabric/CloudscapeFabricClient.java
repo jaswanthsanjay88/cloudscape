@@ -27,7 +27,7 @@ import org.slf4j.LoggerFactory;
  */
 @Environment(EnvType.CLIENT)
 public class CloudscapeFabricClient implements ClientModInitializer {
-    public static final Logger LOGGER = LoggerFactory.getLogger("Cloudscape");
+    public static final Logger LOGGER = LoggerFactory.getLogger("PixlSky");
     public static final CloudSettings SETTINGS = FabricConfig.load();
     private static CloudRenderer renderer;
     private static long lastFrameStamp = -1L;
@@ -36,7 +36,7 @@ public class CloudscapeFabricClient implements ClientModInitializer {
     public void onInitializeClient() {
         CloudOpaquePipeline.get();
         if (OptiFineCompat.detected() && SETTINGS.respectOptiFine) {
-            LOGGER.info("[Cloudscape] OptiFine detected - standing aside so its own custom clouds render. Set respectOptiFine=false in config/cloudscape.json to override.");
+            LOGGER.info("[PixlSky] OptiFine detected - standing aside so its own custom clouds render. Set respectOptiFine=false in config/pixlsky.json to override.");
         }
         LevelRenderEvents.AFTER_TRANSLUCENT_TERRAIN.register(CloudscapeFabricClient::render);
         LevelRenderEvents.AFTER_TRANSLUCENT_FEATURES.register(CloudscapeFabricClient::render);

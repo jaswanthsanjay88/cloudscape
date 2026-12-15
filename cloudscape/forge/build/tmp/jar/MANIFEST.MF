@@ -1,7 +1,7 @@
 Manifest-Version: 1.0
-Specification-Title: cloudscape
+Specification-Title: pixlsky
 Specification-Vendor: suntzu
 Specification-Version: 1
-Implementation-Title: Cloudscape
+Implementation-Title: PixlSky
 Implementation-Version: 1.0.0
 

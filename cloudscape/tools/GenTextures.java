@@ -4,9 +4,9 @@ import java.io.File;
 import java.io.IOException;
 
 /**
- * Procedural texture generator for the Cloudscape kit. Produces:
+ * Procedural texture generator for the PixlSky kit. Produces:
  *  - dist/curseforge-kit/logo.png          (512x512 project logo)
- *  - cloudscape icon + logo                (mod jar icons)
+ *  - pixlsky icon + logo                   (mod jar icons)
  *  - dist/vanilla-resource-pack/...        (standalone vanilla cloud texture + pack.png)
  *
  * Everything is generated at runtime from seeded, tileable value noise.
@@ -159,9 +159,9 @@ public final class GenTextures {
         writeLogo(icon, 128);
 
         // mod jar assets (both loaders)
-        for (String loader : new String[]{"forge", "fabric"}) {
-            copy(logo, new File(root, loader + "/src/main/resources/assets/cloudscape/logo.png"));
-            copy(icon, new File(root, loader + "/src/main/resources/assets/cloudscape/icon.png"));
+        for (String loader : new String[]{"forge", "fabric", "fabric-26.3", "fabric-26.4"}) {
+            copy(logo, new File(root, loader + "/src/main/resources/assets/pixlsky/logo.png"));
+            copy(icon, new File(root, loader + "/src/main/resources/assets/pixlsky/icon.png"));
         }
 
         // vanilla resource pack: 512px clouds -> each texel = 6 blocks, chunky 4px (24-block) steps
@@ -173,7 +173,7 @@ public final class GenTextures {
         copy(packPng, new File(pack, "pack.png"));
 
         writeText(new File(pack, "pack.mcmeta"),
-                "{\"pack\":{\"pack_format\":34,\"description\":\"Cloudscape - crisper blocky clouds for vanilla Minecraft (no mod loader needed).\"}}");
+                "{\"pack\":{\"pack_format\":34,\"supported_formats\":[34,104],\"description\":\"PixlSky - crisper blocky clouds for vanilla Minecraft (no mod loader needed).\"}}");
 
         // CurseForge project logo
         copy(logo, new File(root, "dist/curseforge-kit/logo.png"));
