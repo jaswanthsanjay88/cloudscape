@@ -2,79 +2,76 @@
 
 <p><img src="dist/curseforge-kit/logo.png" alt="PixlSky logo" width="96" /></p>
 
-**Volumetric, blocky, drifting 3D clouds** for Minecraft — a client-side
-replacement for the flat vanilla cloud layer. Works on **Fabric** (1.21.1, 26.3,
-and 26.4), **Forge** (1.21.1), and even with **no mod loader at all** (vanilla
-resource pack), and automatically steps aside when **OptiFine** is installed.
+**Volumetric, blocky 3D clouds for Minecraft.**  
+PixlSky replaces Minecraft's flat vanilla cloud layer with towering, wind-drifted
+3D cloud formations shaded by sunlight, time of day, and weather — entirely
+client-side.
 
-> Original work, MIT licensed. Not affiliated with, derived from, or endorsed by
-> any existing cloud mod.
+> Original MIT-licensed implementation. Not affiliated with, derived from, or
+> endorsed by any existing cloud mod.
 
-## Features
+---
 
-- **Volumetric 3D clouds** — multi-lump 3D cloud formations meshed on
-  background worker threads with face culling and greedy quad merging. On
-  Minecraft 26.4, clouds render at 4-block voxel resolution up close (`CELL = 4`,
-  8-block LOD at distance) up to 240 blocks tall (`layers = 60`), with an
-  opaque core pass and a depth-prepassed soft-edge pass (`70%` opacity).
-- **Sunlit volumetric shading & AO** — 8-step sun transmittance marching,
-  crevice ambient occlusion, and height-graded 3-stop lighting (`#AECBEA`
-  shadow → `#DDEBFA` mid → `#FFFFFF` sunlit), with smooth horizon sky-fog
-  blending from `700` to `2200` blocks.
-- **Wind drift** — clouds drift smoothly across the sky (`windSpeed = 3.0`
-  blocks/sec by default) without stretching voxel silhouettes.
-- **Time & weather aware** — shifts smoothly across noon, sunset, and moonlit
-  night, and darkens naturally under rain and thunder (`rainDarkening = 0.5`).
-- **OptiFine-aware** — if OptiFine is detected, PixlSky stands aside
-  automatically so the two never fight over cloud rendering. Override with
-  `respectOptiFine = false` in config if you prefer PixlSky.
-- **Zero server impact** — client-only; works on any vanilla or modded server.
+## Why PixlSky
 
-## Install
+- **True 3D voxel volume** — Multi-lump cloud towers rise up to **240 blocks
+  tall** (`layers = 60` at `4×4×4` voxel resolution on Minecraft 26.4), meshed
+  off-thread with face culling, greedy quad merging, and **4/8-block LOD** so
+  distant clouds stay light on FPS.
+- **Volumetric sunlight & soft edges** — Every exposed voxel face computes an
+  **8-step sun transmittance march** and **crevice ambient occlusion**, graded
+  across a 3-stop sky palette (`#AECBEA` shadow → `#DDEBFA` mid → `#FFFFFF`
+  sunlit). On 26.4, an opaque core pass pairs with a depth-prepassed `70%`
+  soft-edge pass so inner faces never bleed through.
+- **Horizon-blended distance** — Clouds extend out to **2200 blocks** and fade
+  smoothly into the sky gradient from `700` to `2200` blocks instead of
+  popping in or clipping harshly.
+- **Dynamic sky & weather** — Shifts across noon, warm sunset, and moonlit
+  night, and darkens naturally during rain and thunderstorms.
+- **Smooth wind drift** — Clouds travel across the sky (`windSpeed = 3.0`
+  blocks/sec by default) without stretching voxel shapes.
+- **OptiFine-aware & client-only** — Automatically steps aside if OptiFine is
+  detected (configurable via `respectOptiFine`), hides vanilla clouds cleanly
+  while active, and works on any vanilla or modded server without a server
+  install.
 
-### Fabric (MC 26.4 / 26.3 / 1.21.1)
+---
 
-1. Install [Fabric Loader](https://fabricmc.net/use) + matching
-   [Fabric API](https://modrinth.com/mod/fabric-api).
-2. Drop the matching jar from `dist/` into `.minecraft/mods/`:
+## Downloads & Compatibility
 
-| MC version | PixlSky jar | Java | Fabric API |
-|---|---|---|---|
-| 26.4 | `pixlsky-fabric-26.4-1.0.0.jar` | Java 25+ | `0.169.3+26.4` or later |
-| 26.3 | `pixlsky-fabric-26.3-1.0.0.jar` | Java 25+ | `0.169.0+26.3` or later |
-| 1.21.1 | `pixlsky-fabric-1.21.1-1.0.0.jar` | Java 21+ | `0.116.19+1.21.1` or later |
+| Platform / Loader | Minecraft | Artifact | Java | Notes |
+|---|---|---|---|---|
+| **Fabric** | `26.4` | `pixlsky-fabric-26.4-1.0.0.jar` | Java 25+ | Full volumetric 3D mesher + depth-prepassed soft edges; requires Fabric API `0.169.3+26.4`+ |
+| **Fabric** | `26.3` | `pixlsky-fabric-26.3-1.0.0.jar` | Java 25+ | Submit-based translucent quad renderer; requires Fabric API `0.169.0+26.3`+ |
+| **Fabric** | `1.21.1` | `pixlsky-fabric-1.21.1-1.0.0.jar` | Java 21+ | Classic 3D blocky cloud renderer; requires Fabric API `0.116.19+1.21.1`+ |
+| **Forge** | `1.21.1` | `pixlsky-forge-1.21.1-1.0.0.jar` | Java 21+ | Forge `52.x` client build |
+| **Vanilla (Resource Pack)** | `1.21.1+` | `PixlSky-Vanilla-Clouds-1.0.0.zip` | — | Chunky 512px `clouds.png` texture pack; no mod loader needed |
 
-### Forge (MC 1.21.1)
-
-1. Install [Forge 1.21.1](https://files.minecraftforge.net) (52.x, Java 21+).
-2. Drop `pixlsky-forge-1.21.1-1.0.0.jar` into `.minecraft/mods/`.
-
-### Vanilla (no mod loader)
-
-1. Drop `PixlSky-Vanilla-Clouds-1.0.0.zip` into `.minecraft/resourcepacks/` and
-   enable it in **Options → Resource Packs**.
+---
 
 ## Configuration
 
-- **Fabric:** `config/pixlsky.json` (existing `cloudscape.json` is migrated
-  automatically if present)
+- **Fabric:** `config/pixlsky.json` *(existing `cloudscape.json` configs are
+  migrated automatically)*
 - **Forge (1.21.1):** `config/pixlsky-client.toml`
 
-| Option | Default | What it does |
+| Option | Default | Description |
 |---|---|---|
-| `enabled` | `true` | Master switch |
-| `baseY` | `192` | World Y of the bottom cloud layer |
+| `enabled` | `true` | Master toggle for PixlSky clouds |
+| `baseY` | `192` | World Y height of the bottom cloud layer |
 | `cellSizeXZ` | `4` | Horizontal voxel size in blocks (`16` on Forge 1.21.1) |
 | `cellSizeY` | `4` | Vertical voxel size in blocks (`8` on Forge 1.21.1) |
-| `layers` | `60` | Vertical stack height in voxels (`5` on Forge 1.21.1) |
-| `density` | `0.55` | Coverage threshold (higher = fewer clouds) |
-| `cloudDistance` | `2200.0` | Render / sky-fog distance in blocks (`768.0` on Forge 1.21.1) |
-| `windSpeed` | `3.0` | Cloud drift speed in blocks/sec |
-| `alpha` | `1.0` | Base opacity (`opacity = 0.78` on Forge 1.21.1) |
-| `rainDarkening` | `0.5` | Storm/rain darkening factor (`0..1`) |
+| `layers` | `60` | Maximum cloud column stack height in voxels (`5` on Forge 1.21.1) |
+| `density` | `0.55` | Cloud coverage threshold (higher = sparser clouds) |
+| `cloudDistance` | `2200.0` | Render and sky-fog distance in blocks (`768.0` on Forge 1.21.1) |
+| `windSpeed` | `3.0` | Drift speed in blocks per second |
+| `alpha` | `1.0` | Base cloud opacity (`opacity = 0.78` on Forge 1.21.1) |
+| `rainDarkening` | `0.5` | Storm and rain darkening factor (`0..1`) |
 | `nightBrightness` | `0.3` | Nighttime brightness multiplier |
-| `respectOptiFine` | `true` | Auto-disable when OptiFine is present |
-| `forceVanillaCloudsOff` | `true` | Force vanilla Clouds setting OFF while active |
+| `respectOptiFine` | `true` | Yield automatically when OptiFine is present |
+| `forceVanillaCloudsOff` | `true` | Force vanilla Clouds OFF while PixlSky is active |
+
+---
 
 ## Build from source
 
